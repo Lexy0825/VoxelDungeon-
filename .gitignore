@@ -1,0 +1,14 @@
+# Build artifacts
+*.exe
+*.o
+*.bin
+debug_state.bin
+debug_map.bin
+
+# Temp files
+*.tmp
+*.log
+
+# OS
+Thumbs.db
+.DS_Store

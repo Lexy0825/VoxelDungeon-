@@ -1,0 +1,49 @@
+// main.cpp
+#include "raylib.h"
+
+int main() {
+    InitWindow(800, 600, "Cubo 3D Nativo");
+    SetTargetFPS(60);
+
+    // Configura la telecamera 3D
+    Camera3D camera = { 0 };
+    camera.position = { 4.0f, 4.0f, 4.0f };
+    camera.target   = { 0.0f, 0.0f, 0.0f };
+    camera.up       = { 0.0f, 2.0f, 0.0f };
+    camera.fovy     = 45.0f;
+    camera.projection = CAMERA_PERSPECTIVE;
+
+    // Dimensioni Cubi 
+    float cubeSize = 0.2f;
+    int density = (int)(4/cubeSize); // Numero di cubi per sezione intera della griglia
+
+    while (!WindowShouldClose()) {
+        // Aggiorna la camera 
+        UpdateCamera(&camera, CAMERA_ORBITAL);
+
+        BeginDrawing();
+            ClearBackground(BLACK);
+
+            BeginMode3D(camera);
+            //Disegna una griglia di cubi 3D a partire dalla posizione (-4/+4, 0, -4/+4)
+            for (int z = 0 ; z < 3; z++) {
+                for (int x = -density; x < density; x++) {
+                    for (int y = -density; y < density; y++) {
+                        Vector3 cubePosition = { 0.0f + (float)x * cubeSize, 0.0f + (float)y * cubeSize, 0.0f * cubeSize };
+
+                        DrawCube(cubePosition, cubeSize, cubeSize, cubeSize, RED);
+                        DrawCubeWires(cubePosition, cubeSize, cubeSize, cubeSize, BLACK);
+                    }
+                }
+            }
+
+
+
+            EndMode3D();
+            DrawFPS(10, 10);
+        EndDrawing();
+    }
+
+    CloseWindow();
+    return 0;
+}

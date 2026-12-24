@@ -1,0 +1,102 @@
+=== REPORT MONDO VOXEL ===
+seed: 20261224
+tempo generazione: 8964 ms
+terra giocabile: 878697 celle
+rosso: 21.5%  verde: 59.6%  giallo: 18.7%
+rosso raggiungibile: 100.0%
+verde raggiungibile: 99.9% (prima delle decorazioni: 98.6%)
+blocchi decorativi rimossi dalla convalida: 0
+alberi: 109 (querce 75, pini 26, rosa 8)
+cespugli: 500  ciuffi d'erba: 3871  fiori: 1795  rampicanti: 12  funghi: 6
+rocce: 116 (massi 61)  cristalli: 76  stalagmiti: 8
+lanterne: 38  cartelli: 1  recinti: 4  casse: 3  coltivazioni: 35
+landmark: 6 (capanne 1, bancarelle 1, portali 1, altari 1, rovine 2, miniere 2)
+acqua: 2 pozze, 2 cascate
+voxel decorativi statici: 122658 / 450000
+luci finte: 81 (max 16 nello shader)  particelle max: 800
+
+=== REPORT MONDO VOXEL ===
+seed: 20269143
+tempo generazione: 9707 ms
+terra giocabile: 871558 celle
+rosso: 22.2%  verde: 60.7%  giallo: 16.4%
+rosso raggiungibile: 100.0%
+verde raggiungibile: 100.0% (prima delle decorazioni: 98.5%)
+blocchi decorativi rimossi dalla convalida: 0
+alberi: 104 (querce 79, pini 22, rosa 3)
+cespugli: 461  ciuffi d'erba: 3841  fiori: 1807  rampicanti: 12  funghi: 18
+rocce: 132 (massi 74)  cristalli: 77  stalagmiti: 26
+lanterne: 38  cartelli: 1  recinti: 4  casse: 2  coltivazioni: 35
+landmark: 6 (capanne 1, bancarelle 1, portali 1, altari 1, rovine 2, miniere 1)
+acqua: 2 pozze, 2 cascate
+voxel decorativi statici: 135464 / 450000
+luci finte: 92 (max 16 nello shader)  particelle max: 800
+
+=== REPORT MONDO VOXEL ===
+seed: 20277062
+tempo generazione: 9239 ms
+terra giocabile: 853959 celle
+rosso: 21.2%  verde: 60.1%  giallo: 18.0%
+rosso raggiungibile: 100.0%
+verde raggiungibile: 98.7% (prima delle decorazioni: 98.6%)
+blocchi decorativi rimossi dalla convalida: 0
+alberi: 96 (querce 65, pini 29, rosa 2)
+cespugli: 430  ciuffi d'erba: 3604  fiori: 1756  rampicanti: 12  funghi: 12
+rocce: 119 (massi 60)  cristalli: 78  stalagmiti: 12
+lanterne: 40  cartelli: 1  recinti: 4  casse: 2  coltivazioni: 35
+landmark: 6 (capanne 1, bancarelle 1, portali 1, altari 1, rovine 2, miniere 3)
+acqua: 2 pozze, 2 cascate
+voxel decorativi statici: 125595 / 450000
+luci finte: 90 (max 16 nello shader)  particelle max: 800
+
+=== REPORT MONDO VOXEL ===
+seed: 20284981
+tempo generazione: 8885 ms
+terra giocabile: 860420 celle
+rosso: 18.9%  verde: 58.9%  giallo: 21.8%
+rosso raggiungibile: 100.0%
+verde raggiungibile: 95.0% (prima delle decorazioni: 98.6%)
+blocchi decorativi rimossi dalla convalida: 0
+alberi: 94 (querce 63, pini 29, rosa 2)
+cespugli: 413  ciuffi d'erba: 3640  fiori: 1697  rampicanti: 12  funghi: 12
+rocce: 103 (massi 46)  cristalli: 85  stalagmiti: 6
+lanterne: 39  cartelli: 1  recinti: 4  casse: 4  coltivazioni: 35
+landmark: 6 (capanne 1, bancarelle 1, portali 1, altari 1, rovine 2, miniere 3)
+acqua: 2 pozze, 2 cascate
+voxel decorativi statici: 126904 / 450000
+luci finte: 90 (max 16 nello shader)  particelle max: 800
+
+=== REPORT MONDO VOXEL ===
+seed: 20292900
+tempo generazione: 8322 ms
+terra giocabile: 851352 celle
+rosso: 21.0%  verde: 57.3%  giallo: 21.5%
+rosso raggiungibile: 100.0%
+verde raggiungibile: 97.6% (prima delle decorazioni: 98.4%)
+blocchi decorativi rimossi dalla convalida: 0
+alberi: 94 (querce 74, pini 19, rosa 1)
+cespugli: 445  ciuffi d'erba: 3629  fiori: 1745  rampicanti: 12  funghi: 6
+rocce: 131 (massi 62)  cristalli: 73  stalagmiti: 4
+lanterne: 37  cartelli: 1  recinti: 0  casse: 1  coltivazioni: 0
+landmark: 6 (capanne 1, bancarelle 1, portali 1, altari 1, rovine 2, miniere 1)
+acqua: 2 pozze, 2 cascate
+voxel decorativi statici: 116302 / 450000
+luci finte: 80 (max 16 nello shader)  particelle max: 800
+
+=== REPORT MONDO VOXEL ===
+seed: 4258509060
+tempo generazione: 9583 ms
+terra giocabile: 905685 celle
+rosso: 20.9%  verde: 60.3%  giallo: 17.8%
+rosso raggiungibile: 100.0%
+verde raggiungibile: 98.4% (prima delle decorazioni: 98.4%)
+blocchi decorativi rimossi dalla convalida: 0
+alberi: 105 (querce 78, pini 23, rosa 4)
+cespugli: 422  ciuffi d'erba: 3849  fiori: 1809  rampicanti: 12  funghi: 18
+rocce: 132 (massi 77)  cristalli: 71  stalagmiti: 15
+lanterne: 39  cartelli: 1  recinti: 0  casse: 2  coltivazioni: 0
+landmark: 6 (capanne 1, bancarelle 1, portali 1, altari 1, rovine 2, miniere 2)
+acqua: 2 pozze, 2 cascate
+voxel decorativi statici: 130894 / 450000
+luci finte: 84 (max 16 nello shader)  particelle max: 800
+
