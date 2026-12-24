@@ -26,9 +26,9 @@
 // ----------------------------------------------------------------------------
 constexpr float CUBE_SIZE  = 0.017f;  // mondo un po' piu' stretto rispetto a player/camera
 constexpr float PLAYER_CUBE_SIZE = 0.04f; // dimensione player indipendente dal voxel
-constexpr int   CHUNK_SIZE = 16;      // celle per lato di un chunk
-constexpr int   CHUNKS_X   = 130;     // chunk lungo X (2080 celle)
-constexpr int   CHUNKS_Z   = 80;      // chunk lungo Z (1280 celle)
+constexpr int   CHUNK_SIZE = 32;      // celle per lato di un chunk (meno draw call, stessa griglia)
+constexpr int   CHUNKS_X   = 65;      // chunk lungo X (2080 celle)
+constexpr int   CHUNKS_Z   = 40;      // chunk lungo Z (1280 celle)
 constexpr int   WORLD_X    = CHUNK_SIZE * CHUNKS_X;
 constexpr int   WORLD_Y    = 192;     // altezza voxel raddoppiata (stesso mondo fisico)
 constexpr int   WORLD_Z    = CHUNK_SIZE * CHUNKS_Z;
@@ -38,7 +38,9 @@ constexpr float HEIGHT_SCALE = 2.0f;  // scala verticale delle altezze in voxel
 constexpr int   BASE_X     = 1280;
 constexpr int   BASE_Z     = 1280;
 
-constexpr int   MAX_REBUILD_PER_FRAME = 32; // limite mesh ricostruite per frame
+constexpr int   MAX_REBUILD_PER_FRAME = 24; // limite mesh ricostruite per frame
+constexpr float REBUILD_BUDGET_MS     = 10.0f; // budget tempo rebuild mesh per frame
+constexpr float DRAW_DISTANCE         = 5.0f; // oltre: solo nebbia, chunk non disegnati
 
 // Parametri principali del terreno. Sono raggruppati qui per poter tarare
 // la mappa senza cercare numeri sparsi nella generazione.
@@ -53,9 +55,9 @@ constexpr int   YELLOW_START_VOXELS      = 36;    // YELLOW_START_HEIGHT * HEIGH
 constexpr float YELLOW_SLOPE_VOXELS      = 0.62f; // sopra questa pendenza la superficie diventa gialla
 constexpr int   WORLD_Y_OFFSET           = 40;    // isola sospesa sopra il livello della nebbia
 constexpr int   VOID_PEAK_COUNT          = 48;   // picchi rocciosi decorativi nel void
-constexpr float FOG_TOP_Y                = 0.48f; // quota centrale della nebbia (unita' mondo)
+constexpr float FOG_TOP_Y                = 0.34f; // quota centrale della nebbia (unita' mondo)
 constexpr float FOG_HEIGHT_FALLOFF       = 12.0f; // rapidita' della transizione verticale
-constexpr float FOG_DISTANCE_DENSITY     = 0.055f;// nebbia esponenziale con la distanza
+constexpr float FOG_DISTANCE_DENSITY     = 0.035f;// nebbia esponenziale con la distanza
 
 // ----------------------------------------------------------------------------
 // Parametri di decorazioni, luci e VFX (sezione config, tutti tarabili qui)
@@ -70,19 +72,19 @@ constexpr float LANTERN_SPACING       = 70.0f;  // distanza (celle) tra lanterne
 constexpr int   MAX_STATIC_DECORATION_VOXELS = 450000; // budget voxel decorativi statici
 constexpr int   MAX_PARTICLES         = 800;    // particelle dinamiche attive massime
 constexpr int   MAX_FAKE_LIGHTS       = 16;     // luci finte massime nello shader
-constexpr bool  ENABLE_VFX            = true;   // particelle e blob shadow attivi
+constexpr bool  ENABLE_VFX            = false; // particelle 2D: scintillio/confetti in movimento   // particelle e blob shadow attivi
 constexpr bool  ENABLE_DEBUG_ZONE_COLORS = false; // false = colori artistici, F1 per i colori tecnici
 
 // Parametri del personaggio e della camera
-constexpr float PLAYER_MOVE_SPEED       = 2.5f;  // velocita' massima (unita' mondo al secondo)
+constexpr float PLAYER_MOVE_SPEED       = 0.48f; // velocita' massima (unita' mondo/s, ~50 celle/s)
 constexpr float PLAYER_ACCEL_RATE       = 7.0f;  // morbidezza di partenza/arresto
 constexpr float PLAYER_TURN_SPEED       = 2.5f;  // velocita' rotazione personaggio (rad/s)
 constexpr int   PLAYER_MAX_STEP_UP      = 2;     // massimo dislivello scalabile (in voxel)
-constexpr float CAMERA_INITIAL_DISTANCE = 4.4f;  // distanza iniziale della camera
-constexpr float CAMERA_MIN_DISTANCE     = 2.2f;  // zoom minimo (camera piu' vicina)
-constexpr float CAMERA_MAX_DISTANCE     = 7.0f;  // zoom massimo (camera piu' lontana)
+constexpr float CAMERA_INITIAL_DISTANCE = 2.10f;  // distanza iniziale (voxel piu' leggibili)
+constexpr float CAMERA_MIN_DISTANCE     = 1.35f;  // zoom minimo (camera piu' vicina)
+constexpr float CAMERA_MAX_DISTANCE     = 2.8f;  // zoom massimo (camera piu' lontana)
 constexpr float CAMERA_ZOOM_SPEED       = 2.0f;  // velocita' zoom col D-pad (unita'/s)
-constexpr float CAMERA_PITCH            = 0.95f; // vista isometrica dall'alto, stile dungeon
+constexpr float CAMERA_PITCH            = 0.78f; // vista isometrica dall'alto, stile dungeon
 constexpr float CAMERA_INITIAL_YAW      = 0.7853982f; // diagonale isometrica iniziale
 constexpr float CAMERA_TURN_SPEED       = 1.8f;  // rotazione camera con stick destro / Q-E
 constexpr float MOVE_STICK_DEADZONE     = 0.15f; // zona morta stick sinistro
@@ -226,6 +228,7 @@ struct Chunk {
     bool isDirty = true;  // true se la mesh va ricostruita
     bool hasMesh = false; // true se esiste una mesh caricata
     Mesh mesh    = { 0 }; // mesh raylib del chunk
+    int vertexCount = 0;  // vertici mesh (statistica rendering)
 };
 
 static std::vector<Chunk> chunks;
@@ -1737,10 +1740,10 @@ static inline bool isEmissiveBlock(uint8_t id) {
 // Colori base della palette artistica dei materiali decorativi
 static Color artisticPalette(uint8_t id) {
     switch (id) {
-        case PATH_DIRT:       return Color{ 146, 112, 74, 255 };
-        case PATH_STONE:      return Color{ 152, 148, 138, 255 };
-        case GRASS:           return Color{ 98, 166, 74, 255 };
-        case GRASS_DARK:      return Color{ 70, 128, 58, 255 };
+        case PATH_DIRT:       return Color{ 138, 106, 72, 255 };
+        case PATH_STONE:      return Color{ 158, 146, 124, 255 };
+        case GRASS:           return Color{ 74, 138, 62, 255 };
+        case GRASS_DARK:      return Color{ 64, 116, 54, 255 };
         case MOSS:            return Color{ 92, 140, 66, 255 };
         case ROCK:            return Color{ 132, 126, 118, 255 };
         case ROCK_DARK:       return Color{ 92, 88, 86, 255 };
@@ -1789,7 +1792,7 @@ static Color terrainArtColor(int x, int y, int z, uint8_t id) {
     float h1 = valueNoise(x * 0.085f, z * 0.085f, gWorldSeed + 8201u);
     float h2 = valueNoise(x * 0.030f, z * 0.030f, gWorldSeed + 8203u);
     switch (id) {
-        case PLAIN: return (h1 < 0.46f) ? artisticPalette(PATH_STONE) : artisticPalette(PATH_DIRT);
+        case PLAIN: return (h1 > 0.78f) ? artisticPalette(PATH_STONE) : artisticPalette(PATH_DIRT);
         case SLOPE:
             if (h2 < 0.34f) return artisticPalette(GRASS_DARK);
             if (h1 > 0.80f) return artisticPalette(MOSS);
@@ -1810,8 +1813,8 @@ static Color terrainArtColor(int x, int y, int z, uint8_t id) {
             return (h1 < 0.5f) ? artisticPalette(ROCK_DARK) : artisticPalette(ROCK);
         }
         // I picchi decorativi nel void restano gialli/arancioni
-        case VOID_PEAK: return (h1 < 0.5f) ? YELLOW : Color{ 226, 190, 74, 255 };
-        case VOID_ROCK: return (h1 < 0.5f) ? ORANGE : Color{ 214, 132, 58, 255 };
+        case VOID_PEAK: return Color{ 190, 164, 96, 255 };
+        case VOID_ROCK: return Color{ 142, 104, 74, 255 };
         default: return artisticPalette(id);
     }
 }
@@ -3468,12 +3471,12 @@ struct FaceDef {
 
 // Le sei facce del cubo con i rispettivi vertici e fattori di ombreggiatura
 static const FaceDef FACES[6] = {
-    {  1,  0,  0, {  1,  0,  0 }, { {1,0,1}, {1,0,0}, {1,1,0}, {1,1,1} }, 0.82f },
-    { -1,  0,  0, { -1,  0,  0 }, { {0,0,0}, {0,0,1}, {0,1,1}, {0,1,0} }, 0.82f },
+    {  1,  0,  0, {  1,  0,  0 }, { {1,0,1}, {1,0,0}, {1,1,0}, {1,1,1} }, 0.88f },
+    { -1,  0,  0, { -1,  0,  0 }, { {0,0,0}, {0,0,1}, {0,1,1}, {0,1,0} }, 0.84f },
     {  0,  1,  0, {  0,  1,  0 }, { {0,1,1}, {1,1,1}, {1,1,0}, {0,1,0} }, 1.00f },
     {  0, -1,  0, {  0, -1,  0 }, { {0,0,0}, {1,0,0}, {1,0,1}, {0,0,1} }, 0.50f },
     {  0,  0,  1, {  0,  0,  1 }, { {0,0,1}, {1,0,1}, {1,1,1}, {0,1,1} }, 0.90f },
-    {  0,  0, -1, {  0,  0, -1 }, { {1,0,0}, {0,0,0}, {0,1,0}, {1,1,0} }, 0.72f },
+    {  0,  0, -1, {  0,  0, -1 }, { {1,0,0}, {0,0,0}, {0,1,0}, {1,1,0} }, 0.80f },
 };
 
 // Colore di un blocco. Per le zone tecniche restituisce i colori originali
@@ -3491,111 +3494,196 @@ static Color getBlockColor(uint8_t id) {
     }
 }
 
-// Costruisce (o ricostruisce) la mesh di un chunk
+// Ambient occlusion per-vertice (stile Minecraft): per ogni vertice di una
+// faccia guardo le due celle laterali e quella diagonale nel piano davanti
+// alla faccia. Piu' celle solide ci sono, piu' il vertice e' in ombra.
+// Questo da' profondita' vera agli angoli invece del colore piatto.
+static float vertexAO(int x, int y, int z, const FaceDef& F, const float* v) {
+    // Cella davanti alla faccia
+    int nx = x + F.dx, ny = y + F.dy, nz = z + F.dz;
+    // Segni del vertice lungo i due assi tangenti alla faccia
+    int sx = (v[0] > 0.5f) ? 1 : -1;
+    int sy = (v[1] > 0.5f) ? 1 : -1;
+    int sz = (v[2] > 0.5f) ? 1 : -1;
+    int s1, s2, corner;
+    if (F.dx != 0) {        // faccia su X: tangenti Y e Z
+        s1     = isSolid(nx, ny + sy, nz) ? 1 : 0;
+        s2     = isSolid(nx, ny, nz + sz) ? 1 : 0;
+        corner = isSolid(nx, ny + sy, nz + sz) ? 1 : 0;
+    } else if (F.dy != 0) { // faccia su Y: tangenti X e Z
+        s1     = isSolid(nx + sx, ny, nz) ? 1 : 0;
+        s2     = isSolid(nx, ny, nz + sz) ? 1 : 0;
+        corner = isSolid(nx + sx, ny, nz + sz) ? 1 : 0;
+    } else {                // faccia su Z: tangenti X e Y
+        s1     = isSolid(nx + sx, ny, nz) ? 1 : 0;
+        s2     = isSolid(nx, ny + sy, nz) ? 1 : 0;
+        corner = isSolid(nx + sx, ny + sy, nz) ? 1 : 0;
+    }
+    int level = (s1 && s2) ? 0 : (3 - (s1 + s2 + corner)); // 0 = buio, 3 = pieno sole
+    static const float AO_CURVE[4] = { 0.68f, 0.79f, 0.90f, 1.0f };
+    return AO_CURVE[level];
+}
+
+// Costruisce (o ricostruisce) la mesh di un chunk con GREEDY MESHING:
+// facce coplanari dello stesso colore vengono fuse in rettangoli grandi.
+// Prima ogni voxel esposto era una faccia singola da pochi pixel: milioni
+// di micro-facce con shade/AO diversi = shimmering continuo in movimento.
+// Ora colore piatto per materiale+direzione, niente variazione per-voxel,
+// niente AO per-vertice sul terreno: superfici grandi e temporalmente stabili.
 static void buildChunkMesh(int cx, int cz) {
     Chunk& chunk = getChunk(cx, cz);
-
-    // Libera la vecchia mesh, se esiste
     if (chunk.hasMesh) {
         UnloadMesh(chunk.mesh);
         chunk.mesh = Mesh{ 0 };
         chunk.hasMesh = false;
     }
 
-    // Buffer temporanei di vertici, normali e colori
     std::vector<float> verts, norms;
     std::vector<unsigned char> cols;
+    std::vector<unsigned short> idxs;
+    verts.reserve(1 << 15);
+    norms.reserve(1 << 15);
+    cols.reserve(1 << 15);
 
-    int x0 = cx * CHUNK_SIZE;
-    int z0 = cz * CHUNK_SIZE;
+    const int x0 = cx * CHUNK_SIZE;
+    const int z0 = cz * CHUNK_SIZE;
 
-    // Scorre tutte le celle del chunk
-    for (int x = x0; x < x0 + CHUNK_SIZE; x++) {
-        for (int z = z0; z < z0 + CHUNK_SIZE; z++) {
-            for (int y = 0; y < WORLD_Y; y++) {
-                uint8_t id = gridData[gridIdx(x, y, z)];
-                if (id == AIR) continue;
+    auto faceColorKey = [&](int x, int y, int z, const FaceDef& F) -> uint32_t {
+        uint8_t id = gridData[gridIdx(x, y, z)];
+        bool emissive = isEmissiveBlock(id);
+        Color base;
+        if (gDebugZoneColors && id <= VOID_ROCK) base = getBlockColor(id);
+        else if (id <= VOID_ROCK) base = terrainArtColor(x, y, z, id);
+        else base = getBlockColor(id);
+        float shade = emissive ? 1.0f : F.shade;
+        unsigned char r = (unsigned char)std::clamp(base.r * shade, 0.0f, 255.0f);
+        unsigned char g = (unsigned char)std::clamp(base.g * shade, 0.0f, 255.0f);
+        unsigned char b = (unsigned char)std::clamp(base.b * shade, 0.0f, 255.0f);
+        unsigned char a = emissive ? 200 : ((id == WATER) ? 140 : 255);
+        return ((uint32_t)r << 24) | ((uint32_t)g << 16) | ((uint32_t)b << 8) | a;
+    };
 
-                // --- Colore del blocco: palette artistica o colori tecnici (F1) ---
-                bool emissive = isEmissiveBlock(id);
-                Color base;
-                if (gDebugZoneColors && id <= VOID_ROCK) base = getBlockColor(id); // colori tecnici originali
-                else if (id <= VOID_ROCK) base = terrainArtColor(x, y, z, id);      // materiali del terreno
-                else base = getBlockColor(id);                                      // materiali decorativi
+    // Per ogni direzione: maschera 2D delle facce esposte su ogni fetta,
+    // poi rettangoli greedy massimi con la stessa chiave colore.
+    for (int f = 0; f < 6; f++) {
+        const FaceDef& F = FACES[f];
+        const int axis = (F.dx != 0) ? 0 : ((F.dy != 0) ? 1 : 2);
+        const int sliceCount = (axis == 1) ? WORLD_Y : CHUNK_SIZE;
+        const int uCount = CHUNK_SIZE;
+        const int vCount = (axis == 1) ? CHUNK_SIZE : WORLD_Y;
+        std::vector<uint32_t> mask((size_t)uCount * vCount);
 
-                // Variazione deterministica per voxel (hash di x, y, z, seed)
-                float variation = gDebugZoneColors ? 1.0f : (0.90f + 0.20f * hash3D(x, y, z, gWorldSeed + 9001u));
-                // Ambient occlusion finta per le decorazioni: piu' vicini solidi = piu' scuro
-                float ao = 1.0f;
-                if (!gDebugZoneColors && id > VOID_ROCK) {
-                    int solidNeighbors = 0;
-                    if (isSolid(x - 1, y, z)) solidNeighbors++;
-                    if (isSolid(x + 1, y, z)) solidNeighbors++;
-                    if (isSolid(x, y, z - 1)) solidNeighbors++;
-                    if (isSolid(x, y, z + 1)) solidNeighbors++;
-                    if (isSolid(x, y - 1, z)) solidNeighbors++;
-                    ao = 1.0f - 0.045f * (float)solidNeighbors;
-                    int topY = heightMap[mapIdx(x, z)];
-                    if (topY > 0 && y <= topY + 2) ao *= 0.86f; // scurimento alla base
+        auto voxelAt = [&](int slice, int u, int v, int& x, int& y, int& z) {
+            if (axis == 0)      { x = x0 + slice; y = v; z = z0 + u; }
+            else if (axis == 1) { x = x0 + u; y = slice; z = z0 + v; }
+            else                { x = x0 + u; y = v; z = z0 + slice; }
+        };
+
+        for (int slice = 0; slice < sliceCount; slice++) {
+            std::fill(mask.begin(), mask.end(), 0u);
+            for (int v = 0; v < vCount; v++) {
+                for (int u = 0; u < uCount; u++) {
+                    int x, y, z;
+                    voxelAt(slice, u, v, x, y, z);
+                    uint8_t vid = gridData[gridIdx(x, y, z)];
+                    if (vid == AIR) continue;
+                    if (vid == GRASS_TUFT) continue; // ciuffi 1 voxel = confetti scintillanti
+                    {
+                        int nx3 = x + F.dx, ny3 = y + F.dy, nz3 = z + F.dz;
+                        if (inWorld(nx3, ny3, nz3)) {
+                            uint8_t nid = gridData[gridIdx(nx3, ny3, nz3)];
+                            if (nid != AIR && nid != GRASS_TUFT) continue;
+                        }
+                    }
+                    // Shell culling: sotto la superficie servono solo i primi
+                    // strati di scogliera. Il resto (sottosuolo, grotte lontane,
+                    // fondo isola) era milioni di facce invisibili che
+                    // affossavano FPS e frame pacing.
+                    if (vid <= VOID_ROCK) {
+                        int surf = heightMap[mapIdx(x, z)];
+                        if (surf > 0) {
+                            if (y < surf - 9) continue;
+                            if (F.dy < 0 && y < surf - 1) continue;
+                            if (F.dy == 0) {
+                                int nx2 = std::clamp(x + F.dx, 0, WORLD_X - 1);
+                                int nz2 = std::clamp(z + F.dz, 0, WORLD_Z - 1);
+                                int nsurf = heightMap[mapIdx(nx2, nz2)];
+                                if (y < std::min(surf, nsurf) - 7) continue;
+                            }
+                        }
+                    }
+                    mask[(size_t)v * uCount + u] = faceColorKey(x, y, z, F);
                 }
+            }
 
-                // Aggiunge solo le facce esposte verso l'aria (face culling)
-                for (int f = 0; f < 6; f++) {
-                    const FaceDef& F = FACES[f];
-                    if (isSolid(x + F.dx, y + F.dy, z + F.dz)) continue;
+            for (int v = 0; v < vCount; v++) {
+                for (int u = 0; u < uCount; u++) {
+                    uint32_t key = mask[(size_t)v * uCount + u];
+                    if (key == 0) continue;
+                    int w = 1;
+                    while (u + w < uCount && mask[(size_t)v * uCount + u + w] == key) w++;
+                    int h = 1;
+                    bool grow = true;
+                    while (v + h < vCount && grow) {
+                        for (int du = 0; du < w; du++) {
+                            if (mask[(size_t)(v + h) * uCount + u + du] != key) { grow = false; break; }
+                        }
+                        if (grow) h++;
+                    }
+                    for (int dv = 0; dv < h; dv++)
+                        for (int du = 0; du < w; du++)
+                            mask[(size_t)(v + dv) * uCount + u + du] = 0;
 
-                    float lx = (x - x0) * CUBE_SIZE;
-                    float ly = y * CUBE_SIZE;
-                    float lz = (z - z0) * CUBE_SIZE;
-
-                    // Colore della faccia: facce superiori piu' chiare, lati in ombra leggibili;
-                    // i materiali emissivi non si scuriscono.
-                    float faceShade = emissive ? 1.0f : F.shade;
-                    float bright = std::clamp(variation * ao * faceShade, 0.0f, 1.0f);
-                    unsigned char r = (unsigned char)(base.r * bright);
-                    unsigned char g = (unsigned char)(base.g * bright);
-                    unsigned char b = (unsigned char)(base.b * bright);
-                    // Canale alpha: 200 = emissivo, 140 = acqua, 255 = normale (letto dallo shader)
-                    unsigned char alpha = emissive ? 200 : ((id == WATER) ? 140 : 255);
-
-                    // Due triangoli per faccia
+                    // Quattro angoli del rettangolo, ordine/winding della faccia originale
+                    unsigned short baseIdx = (unsigned short)(verts.size() / 3);
                     const int order[6] = { 0, 1, 2, 0, 2, 3 };
-                    for (int k = 0; k < 6; k++) {
-                        const float* p = F.v[order[k]];
-                        verts.push_back(lx + p[0] * CUBE_SIZE);
-                        verts.push_back(ly + p[1] * CUBE_SIZE);
-                        verts.push_back(lz + p[2] * CUBE_SIZE);
-                        norms.push_back(F.normal[0]);
-                        norms.push_back(F.normal[1]);
-                        norms.push_back(F.normal[2]);
-                        cols.push_back(r);
-                        cols.push_back(g);
-                        cols.push_back(b);
-                        cols.push_back(alpha);
+                    for (int k = 0; k < 6; k++) idxs.push_back(baseIdx + (unsigned short)order[k]);
+                    for (int k = 0; k < 4; k++) {
+                        const float* p = F.v[k];
+                        float lx, ly, lz;
+                        if (axis == 0) {
+                            lx = (slice + p[0]) * CUBE_SIZE;
+                            ly = (v + p[1] * h) * CUBE_SIZE;
+                            lz = (u + p[2] * w) * CUBE_SIZE;
+                        } else if (axis == 1) {
+                            lx = (u + p[0] * w) * CUBE_SIZE;
+                            ly = (slice + p[1]) * CUBE_SIZE;
+                            lz = (v + p[2] * h) * CUBE_SIZE;
+                        } else {
+                            lx = (u + p[0] * w) * CUBE_SIZE;
+                            ly = (v + p[1] * h) * CUBE_SIZE;
+                            lz = (slice + p[2]) * CUBE_SIZE;
+                        }
+                        verts.push_back(lx); verts.push_back(ly); verts.push_back(lz);
+                        norms.push_back(F.normal[0]); norms.push_back(F.normal[1]); norms.push_back(F.normal[2]);
+                        cols.push_back((unsigned char)(key >> 24));
+                        cols.push_back((unsigned char)(key >> 16));
+                        cols.push_back((unsigned char)(key >> 8));
+                        cols.push_back((unsigned char)key);
                     }
                 }
             }
         }
     }
 
-    // Se ci sono vertici, carico la mesh in memoria video
     int vertexCount = (int)(verts.size() / 3);
+    chunk.vertexCount = vertexCount;
     if (vertexCount > 0) {
         Mesh m = { 0 };
         m.vertexCount   = vertexCount;
-        m.triangleCount = vertexCount / 3;
+        m.triangleCount = (int)(idxs.size() / 3);
         m.vertices = (float*)MemAlloc(verts.size() * sizeof(float));
         memcpy(m.vertices, verts.data(), verts.size() * sizeof(float));
         m.normals = (float*)MemAlloc(norms.size() * sizeof(float));
         memcpy(m.normals, norms.data(), norms.size() * sizeof(float));
         m.colors = (unsigned char*)MemAlloc(cols.size() * sizeof(unsigned char));
         memcpy(m.colors, cols.data(), cols.size() * sizeof(unsigned char));
-
+        m.indices = (unsigned short*)MemAlloc(idxs.size() * sizeof(unsigned short));
+        memcpy(m.indices, idxs.data(), idxs.size() * sizeof(unsigned short));
         UploadMesh(&m, false);
         chunk.mesh = m;
         chunk.hasMesh = true;
     }
-
     chunk.isDirty = false;
 }
 
@@ -3743,8 +3831,8 @@ static Color lerpColor(Color a, Color b, float t) {
 }
 
 static void drawVoidGradient() {
-    const int width = GetScreenWidth();
-    const int height = GetScreenHeight();
+    const int width = 1920;  // render target supersampling
+    const int height = 1080;
     const int strips = 96;
     const Color topColor     = { 3, 7, 18, 255 };
     const Color horizonColor = { 42, 74, 108, 255 };
@@ -3816,10 +3904,7 @@ void main()
 
     // Variazione lenta e continua della densita': veli di nebbia matematici,
     // senza texture e senza rumore casuale per pixel.
-    float wisps = 0.92
-        + 0.05 * sin(fragPosition.x * 1.35 + time * 0.11)
-               * sin(fragPosition.z * 1.12 - time * 0.09)
-        + 0.03 * sin((fragPosition.x + fragPosition.z) * 0.47 - time * 0.06);
+    float wisps = 1.0; // fog statica: i veli animati scintillavano in movimento
 
     // Il canale alpha del colore vertice distingue i materiali speciali:
     // alpha 255 = normale, alpha 200 = emissivo, alpha 140 = acqua.
@@ -3829,10 +3914,7 @@ void main()
 
     vec3 base = fragColor.rgb;
     // Acqua: piccola variazione di luminosita' nel tempo (superficie animata)
-    if (water) {
-        float shimmer = 0.5 + 0.5 * sin(fragPosition.x * 3.1 + fragPosition.z * 2.3 + time * 1.7);
-        base = base * (0.86 + 0.24 * shimmer);
-    }
+    if (water) base = base * 0.98; // acqua piatta e stabile
 
     vec3 lit = base;
     if (emissive) {
@@ -3849,11 +3931,11 @@ void main()
             att = att * att * att;
             acc += lightColor[i] * att;
         }
-        lit = base * (1.0 + acc * 0.38);
+        lit = base * (1.0 + acc * 0.16);
     }
     lit = min(lit, vec3(1.0));
 
-    float fogFactor = clamp(max(distanceFog, heightFog * 0.94) * wisps, 0.0, 0.97);
+    float fogFactor = clamp(max(distanceFog, heightFog * 0.88) * wisps, 0.0, 0.92);
     vec3 color = mix(lit, fogColor, fogFactor);
     finalColor = vec4(color, 1.0);
 }
@@ -3875,12 +3957,38 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
+    // Modalita' autotest (sviluppo): --autotest N [--seed S] [--shot file.png]
+    // [--frames prefix] muove il player da solo per N frame a dt fisso 1/60,
+    // salva screenshot/frame e stampa FPS reali. Serve per confronti prima/dopo.
+    int autotestFrames = 0;
+    uint32_t autotestSeed = 20261224u;
+    const char* autotestShot = nullptr;
+    const char* autotestFramesPrefix = nullptr;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--autotest") == 0 && i + 1 < argc) autotestFrames = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) autotestSeed = (uint32_t)strtoul(argv[++i], nullptr, 10);
+        else if (strcmp(argv[i], "--shot") == 0 && i + 1 < argc) autotestShot = argv[++i];
+        else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) autotestFramesPrefix = argv[++i];
+    }
+    const bool autotest = autotestFrames > 0;
+
+    // MSAA 4x: senza, i bordi dei voxel da pochi pixel scintillano in movimento
+    SetConfigFlags(FLAG_MSAA_4X_HINT);
     InitWindow(1280, 720, "Voxel - Sagoma Organica + Third Person");
-    SetTargetFPS(60);
+    // Clip planes stretti sulla scena reale: i default raylib (0.01..1000)
+    // sprecano la precisione del depth buffer e creano z-fighting.
+    rlSetClipPlanes(0.1, 80.0);
+    SetTargetFPS(autotest ? 0 : 60);
+    // Supersampling 1.5x: render a 1920x1080, downscale a 1280x720.
+    // I voxel da pochi pixel senza supersampling scintillano a ogni
+    // movimento della camera, MSAA da solo non basta.
+    RenderTexture2D renderTarget = LoadRenderTexture(1920, 1080);
+    SetTextureFilter(renderTarget.texture, TEXTURE_FILTER_BILINEAR);
 
     // Seed casuale a ogni avvio: uso l'orologio ad alta risoluzione.
-    // Cosi' ogni lancio genera una mappa nuova.
-    uint32_t seed = (uint32_t)std::chrono::high_resolution_clock::now().time_since_epoch().count();
+    // Cosi' ogni lancio genera una mappa nuova. In autotest seed fisso.
+    uint32_t seed = autotest ? autotestSeed
+        : (uint32_t)std::chrono::high_resolution_clock::now().time_since_epoch().count();
 
     Vector2 startNode = { WORLD_X * 0.5f, WORLD_Z * 0.5f };
     generateWorld(seed, startNode);
@@ -3946,23 +4054,69 @@ int main(int argc, char** argv) {
     };
     camera.target   = cameraTarget;
     camera.up       = { 0.0f, 1.0f, 0.0f };
-    camera.fovy     = 38.0f; // prospettiva contenuta, lettura piu' isometrica
+    camera.fovy     = 36.0f; // prospettiva contenuta, lettura piu' isometrica
     camera.projection = CAMERA_PERSPECTIVE;
 
     // Finestra di debug separata: scrivo la mappa e avvio debug_view.exe
     // (si trova nella stessa cartella ed esce da sola quando chiudo il gioco).
     writeDebugMapFile();
     writeDebugStateFile(player.position.x, player.position.y, player.position.z, player.yaw);
-    std::system("start \"\" debug_view.exe");
+    if (!autotest) std::system("start \"\" debug_view.exe");
     float debugStateTimer = 0.0f;
+
+    // Pre-costruzione mesh attorno allo spawn: il primo frame deve gia'
+    // mostrare il mondo, non buchi che si riempiono per secondi.
+    {
+        auto preStart = std::chrono::high_resolution_clock::now();
+        float chunkWorld = CHUNK_SIZE * CUBE_SIZE;
+        int prebuilt = 0;
+        for (int cz = 0; cz < CHUNKS_Z; cz++) {
+            for (int cx = 0; cx < CHUNKS_X; cx++) {
+                float dx = (cx + 0.5f) * chunkWorld - player.position.x;
+                float dz = (cz + 0.5f) * chunkWorld - player.position.z;
+                if (dx * dx + dz * dz <= (DRAW_DISTANCE + 1.0f) * (DRAW_DISTANCE + 1.0f)) {
+                    buildChunkMesh(cx, cz);
+                    prebuilt++;
+                }
+            }
+        }
+        float preMs = std::chrono::duration<float, std::milli>(
+            std::chrono::high_resolution_clock::now() - preStart).count();
+        printf("PREBUILD chunks=%d ms=%.0f\n", prebuilt, preMs);
+        fflush(stdout);
+    }
 
     // Pool delle particelle VFX (fisso, max 800) e appoggio per le distanze luci
     initParticleSystem(seed);
     std::vector<float> lightDist2;
 
+    // Target camera e altezza visiva ammorbiditi: senza, ogni gradino di un
+    // voxel faceva saltare l'intero mondo in verticale.
+    Vector3 smoothedTarget = cameraTarget;
+    float playerVisualY = player.position.y;
+    int drawnChunksLastFrame = 0;
+    long drawnVerticesLastFrame = 0;
+
     // Ciclo principale del gioco
+    int autotestFrame = 0;
+    double autotestFrameMsTotal = 0.0;
+    double autotestFrameMsMax = 0.0;
+    auto autotestLastTick = std::chrono::high_resolution_clock::now();
     while (!WindowShouldClose()) {
         float dt = GetFrameTime(); // tempo trascorso dall'ultimo frame (secondi)
+        if (autotest) {
+            auto nowTick = std::chrono::high_resolution_clock::now();
+            double frameMs = std::chrono::duration<double, std::milli>(nowTick - autotestLastTick).count();
+            autotestLastTick = nowTick;
+            if (autotestFrame > 5) { // scarta i primi frame (caricamento mesh)
+                autotestFrameMsTotal += frameMs;
+                autotestFrameMsMax = std::max(autotestFrameMsMax, frameMs);
+            }
+            dt = 1.0f / 60.0f; // movimento deterministico nel confronto prima/dopo
+        } else {
+            // Clamp dt: un frame lento non deve far saltare player e camera
+            dt = std::min(dt, 1.0f / 30.0f);
+        }
 
         // F1: passa dai colori artistici ai colori tecnici (rosso/verde/giallo) e viceversa
         if (IsKeyPressed(KEY_F1)) {
@@ -4000,6 +4154,20 @@ int main(int argc, char** argv) {
         leftX = std::clamp(leftX, -1.0f, 1.0f);
         leftY = std::clamp(leftY, -1.0f, 1.0f);
         rightX = std::clamp(rightX, -1.0f, 1.0f);
+
+        // Autotest: avanti con leggera curva e rotazione camera, come un
+        // giocatore che esplora. Stesso input in ogni confronto prima/dopo.
+        if (autotest) {
+            // Giro circolare attorno allo spawn: resta nella zona leggibile
+            // invece di camminare dritto contro montagne e void.
+            float t = (float)autotestFrame / 60.0f;
+            float phase = fmodf(t, 4.8f);
+            if (phase < 1.2f)      { leftY = -1.0f; leftX = 0.0f; }
+            else if (phase < 2.4f) { leftY = 0.0f;  leftX = 1.0f; }
+            else if (phase < 3.6f) { leftY = 1.0f;  leftX = 0.0f; }
+            else                   { leftY = 0.0f;  leftX = -1.0f; }
+            rightX = 0.0f;
+        }
 
         // Stick destro / Q-E: ruota la camera, non il personaggio.
         cameraYaw += rightX * CAMERA_TURN_SPEED * dt;
@@ -4099,22 +4267,89 @@ int main(int argc, char** argv) {
             player.position.y = groundY;
         }
 
-        // --- Camera isometrica centrata sul personaggio ---
-        cameraTarget = { player.position.x, player.position.y + PLAYER_CUBE_SIZE, player.position.z };
+        // --- Camera isometrica centrata sul personaggio (ammorbidita) ---
+        // Altezza visiva del player: segue il terreno senza scatti di un voxel
+        float visualBlend = 1.0f - expf(-14.0f * dt);
+        playerVisualY += (player.position.y - playerVisualY) * visualBlend;
+        if (fabsf(player.position.y - playerVisualY) > 0.25f) playerVisualY = player.position.y;
+
+        cameraTarget = { player.position.x, playerVisualY + PLAYER_CUBE_SIZE, player.position.z };
+        float targetBlendXZ = 1.0f - expf(-10.0f * dt);
+        float targetBlendY  = 1.0f - expf(-6.0f * dt);
+        smoothedTarget.x += (cameraTarget.x - smoothedTarget.x) * targetBlendXZ;
+        smoothedTarget.z += (cameraTarget.z - smoothedTarget.z) * targetBlendXZ;
+        smoothedTarget.y += (cameraTarget.y - smoothedTarget.y) * targetBlendY;
         float cosPitch = cosf(CAMERA_PITCH);
         camera.position = {
-            cameraTarget.x - sinf(cameraYaw) * cosPitch * cameraDistance,
-            cameraTarget.y + sinf(CAMERA_PITCH) * cameraDistance,
-            cameraTarget.z + cosf(cameraYaw) * cosPitch * cameraDistance
+            smoothedTarget.x - sinf(cameraYaw) * cosPitch * cameraDistance,
+            smoothedTarget.y + sinf(CAMERA_PITCH) * cameraDistance,
+            smoothedTarget.z + cosf(cameraYaw) * cosPitch * cameraDistance
         };
-        camera.target = cameraTarget;
+        camera.target = smoothedTarget;
 
-        // Rigenera a budget per non bloccare mai il frame con 32x32 chunk
-        int rebuilt = 0;
-        for (int cz = 0; cz < CHUNKS_Z && rebuilt < MAX_REBUILD_PER_FRAME; cz++) {
-            for (int cx = 0; cx < CHUNKS_X && rebuilt < MAX_REBUILD_PER_FRAME; cx++) {
-                if (getChunk(cx, cz).isDirty) {
-                    buildChunkMesh(cx, cz);
+        // Collisione camera: senza, la camera entrava in terreno, alberi e
+        // case e il near plane tagliava la scena a fette diagonali (uno dei
+        // glitch in movimento). Campiono il segmento target->camera e
+        // accorcio la distanza prima del primo voxel solido.
+        {
+            Vector3 desired = camera.position;
+            Vector3 dir = Vector3Subtract(desired, smoothedTarget);
+            float fullDist = Vector3Length(dir);
+            if (fullDist > 0.001f) {
+                Vector3 stepDir = Vector3Scale(dir, 1.0f / fullDist);
+                float allowed = fullDist;
+                for (float d = 0.30f; d < fullDist; d += 0.02f) {
+                    Vector3 p = Vector3Add(smoothedTarget, Vector3Scale(stepDir, d));
+                    int vx = (int)floorf(p.x / CUBE_SIZE);
+                    int vy = (int)floorf(p.y / CUBE_SIZE);
+                    int vz = (int)floorf(p.z / CUBE_SIZE);
+                    if (isSolid(vx, vy, vz)) { allowed = std::max(0.80f, d - 0.18f); break; }
+                }
+                // Mai sotto la superficie del terreno nel punto camera
+                float camGroundY = 0.0f;
+                Vector3 camPos = Vector3Add(smoothedTarget, Vector3Scale(stepDir, allowed));
+                if (groundHeightAtWorld(camPos.x, camPos.z, camGroundY) &&
+                    camPos.y < camGroundY + 0.22f) {
+                    camPos.y = camGroundY + 0.22f;
+                }
+                camera.position = camPos;
+            }
+        }
+
+        // Rigenera a budget, prima i chunk vicini al player: prima si
+        // partiva dall'angolo (0,0) e attorno allo spawn restavano buchi
+        // per secondi (pop-in). Budget in millisecondi, non solo conteggio.
+        {
+            static std::vector<int> dirtyList;
+            dirtyList.clear();
+            float rebuildRadius = DRAW_DISTANCE + 2.0f;
+            float chunkWorldR = CHUNK_SIZE * CUBE_SIZE;
+            for (int cz = 0; cz < CHUNKS_Z; cz++)
+                for (int cx = 0; cx < CHUNKS_X; cx++) {
+                    if (!getChunk(cx, cz).isDirty) continue;
+                    float dx = (cx + 0.5f) * chunkWorldR - player.position.x;
+                    float dz = (cz + 0.5f) * chunkWorldR - player.position.z;
+                    if (dx * dx + dz * dz <= rebuildRadius * rebuildRadius)
+                        dirtyList.push_back(cz * CHUNKS_X + cx);
+                }
+            if (!dirtyList.empty()) {
+                float pcx = player.position.x / (CHUNK_SIZE * CUBE_SIZE);
+                float pcz = player.position.z / (CHUNK_SIZE * CUBE_SIZE);
+                std::sort(dirtyList.begin(), dirtyList.end(), [&](int a, int b) {
+                    float ax = (float)(a % CHUNKS_X) - pcx, az = (float)(a / CHUNKS_X) - pcz;
+                    float bx = (float)(b % CHUNKS_X) - pcx, bz = (float)(b / CHUNKS_X) - pcz;
+                    return (ax * ax + az * az) < (bx * bx + bz * bz);
+                });
+                auto rebuildStart = std::chrono::high_resolution_clock::now();
+                int rebuilt = 0;
+                for (int idx : dirtyList) {
+                    if (rebuilt >= MAX_REBUILD_PER_FRAME) break;
+                    if (rebuilt >= 4) {
+                        float elapsedMs = std::chrono::duration<float, std::milli>(
+                            std::chrono::high_resolution_clock::now() - rebuildStart).count();
+                        if (elapsedMs > REBUILD_BUDGET_MS) break;
+                    }
+                    buildChunkMesh(idx % CHUNKS_X, idx / CHUNKS_X);
                     rebuilt++;
                 }
             }
@@ -4160,13 +4395,7 @@ int main(int argc, char** argv) {
                 lightDist2[best] = 1e30f; // gia' scelta
                 const LightSource& src = lightSources[best];
                 // Flicker/pulsazione deterministica in base al tipo di luce
-                float mod = 1.0f;
-                switch (src.kind) {
-                    case LIGHT_LANTERN: mod = 0.86f + 0.14f * sinf(now * 7.3f + src.phase) * sinf(now * 11.7f + src.phase * 2.1f); break;
-                    case LIGHT_LAVA: mod = 0.80f + 0.20f * sinf(now * 2.1f + src.phase); break;
-                    case LIGHT_WINDOW: mod = 0.94f + 0.06f * sinf(now * 1.3f + src.phase); break;
-                    default: mod = 0.82f + 0.18f * sinf(now * src.speed + src.phase); break; // cristalli, portale, altare
-                }
+                float mod = 1.0f; // niente flicker: stabilita temporale
                 float s = src.intensity * mod;
                 lPos[k * 3 + 0] = src.pos.x; lPos[k * 3 + 1] = src.pos.y; lPos[k * 3 + 2] = src.pos.z;
                 lCol[k * 3 + 0] = (float)src.color.r / 255.0f * s;
@@ -4192,28 +4421,48 @@ int main(int argc, char** argv) {
                 SetShaderValue(fogShader, fogTimeLoc, &shaderTime, SHADER_UNIFORM_FLOAT);
         }
 
-        BeginDrawing();
+        BeginTextureMode(renderTarget);
+            ClearBackground(BLACK); // pulisce anche il depth del render target
             drawVoidGradient();
 
             BeginMode3D(camera);
-                // Disegno tutti i chunk che hanno una mesh pronta
-                for (int cz = 0; cz < CHUNKS_Z; cz++) {
-                    for (int cx = 0; cx < CHUNKS_X; cx++) {
-                        const Chunk& ch = getChunk(cx, cz);
-                        if (!ch.hasMesh) continue;
-                        Matrix transform = MatrixTranslate(
-                            cx * CHUNK_SIZE * CUBE_SIZE,
-                            0.0f,
-                            cz * CHUNK_SIZE * CUBE_SIZE
-                        );
-                        DrawMesh(ch.mesh, material, transform);
+                // Disegno solo i chunk entro la distanza utile e nel cono di
+                // vista: prima erano tutti (10.400 draw call a chunk 16).
+                {
+                    Vector3 camForward = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
+                    float chunkWorld = CHUNK_SIZE * CUBE_SIZE;
+                    drawnChunksLastFrame = 0;
+                    drawnVerticesLastFrame = 0;
+                    for (int cz = 0; cz < CHUNKS_Z; cz++) {
+                        for (int cx = 0; cx < CHUNKS_X; cx++) {
+                            const Chunk& ch = getChunk(cx, cz);
+                            if (!ch.hasMesh) continue;
+                            Vector3 center = {
+                                (cx + 0.5f) * chunkWorld,
+                                player.position.y,
+                                (cz + 0.5f) * chunkWorld
+                            };
+                            Vector3 toChunk = Vector3Subtract(center, camera.position);
+                            float dist = Vector3Length(toChunk);
+                            if (dist > DRAW_DISTANCE + chunkWorld) continue;
+                            // Cono conservativo: mezza diagonale FOV + raggio angolare chunk
+                            float cosAngle = Vector3DotProduct(camForward, toChunk) / std::max(dist, 0.001f);
+                            float chunkRadius = chunkWorld * 0.85f;
+                            float cosLimit = cosf(1.10f + atan2f(chunkRadius, std::max(dist, 0.001f)));
+                            if (dist > chunkWorld * 2.0f && cosAngle < cosLimit) continue;
+                            Matrix transform = MatrixTranslate(
+                                cx * chunkWorld, 0.0f, cz * chunkWorld);
+                            DrawMesh(ch.mesh, material, transform);
+                            drawnChunksLastFrame++;
+                            drawnVerticesLastFrame += ch.vertexCount;
+                        }
                     }
                 }
 
                 // Personaggio: due cubi blu impilati, uno sopra l'altro,
                 // ognuno grande il doppio di un cubo della terra
-                Vector3 bottomCubeCenter = { player.position.x, player.position.y + PLAYER_CUBE_SIZE * 0.5f, player.position.z };
-                Vector3 topCubeCenter    = { player.position.x, player.position.y + PLAYER_CUBE_SIZE * 1.5f, player.position.z };
+                Vector3 bottomCubeCenter = { player.position.x, playerVisualY + PLAYER_CUBE_SIZE * 0.5f, player.position.z };
+                Vector3 topCubeCenter    = { player.position.x, playerVisualY + PLAYER_CUBE_SIZE * 1.5f, player.position.z };
                 DrawCube(bottomCubeCenter, PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, BLUE);
                 DrawCube(topCubeCenter,    PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, BLUE);
             EndMode3D();
@@ -4225,7 +4474,34 @@ int main(int argc, char** argv) {
 
             DrawFPS(10, 10);
             DrawText("F1: colori tecnici / artistici", 10, 34, 18, RAYWHITE);
+        EndTextureMode();
+        BeginDrawing();
+            DrawTexturePro(renderTarget.texture,
+                Rectangle{ 0.0f, 0.0f, 1920.0f, -1080.0f },
+                Rectangle{ 0.0f, 0.0f, 1280.0f, 720.0f },
+                Vector2{ 0.0f, 0.0f }, 0.0f, WHITE);
         EndDrawing();
+
+        if (autotest) {
+            autotestFrame++;
+            if (autotestFramesPrefix && autotestFrame > 30 && (autotestFrame % 3) == 0) {
+                char framePath[512];
+                snprintf(framePath, sizeof(framePath), "%s%04d.png", autotestFramesPrefix, autotestFrame);
+                TakeScreenshot(framePath);
+            }
+            if (autotestFrame >= autotestFrames) {
+                if (autotestShot) TakeScreenshot(autotestShot);
+                int measured = std::max(1, autotestFrame - 6);
+                double avgMs = autotestFrameMsTotal / (double)measured;
+                printf("AUTOTEST frames=%d avg_frame_ms=%.2f max_frame_ms=%.2f fps=%.1f drawn_chunks=%d drawn_vertices=%ld player=%.3f,%.3f,%.3f\n",
+                       autotestFrame, avgMs, autotestFrameMsMax,
+                       avgMs > 0.0 ? 1000.0 / avgMs : 0.0, drawnChunksLastFrame,
+                       drawnVerticesLastFrame,
+                       player.position.x, player.position.y, player.position.z);
+                fflush(stdout);
+                break;
+            }
+        }
     }
 
     // Pulizia: libero le mesh, il materiale e chiudo la finestra
@@ -4233,7 +4509,8 @@ int main(int argc, char** argv) {
         if (ch.hasMesh) UnloadMesh(ch.mesh);
     }
 
-    UnloadMaterial(material);
+    // Niente UnloadMaterial: material.shader e' fogShader, scaricarli
+    // entrambi era un double free alla chiusura.
     if (fogShader.id != 0) UnloadShader(fogShader);
     CloseWindow();
     return 0;

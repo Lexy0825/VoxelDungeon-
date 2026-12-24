@@ -16,7 +16,7 @@ constexpr uint32_t DEBUG_STATE_MAGIC = 0x53544247u; // stato di debug
 constexpr int DEBUG_SAMPLE_STEP = 8;
 
 // Celle per lato di un chunk (deve coincidere con CHUNK_SIZE di main.cpp)
-constexpr int DEBUG_CHUNK_CELLS = 16;
+constexpr int DEBUG_CHUNK_CELLS = 32;
 
 // Nomi dei file nella cartella di lavoro
 constexpr const char* DEBUG_MAP_FILE   = "debug_map.bin";
