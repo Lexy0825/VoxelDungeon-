@@ -20,6 +20,8 @@
 #include <cstdlib>
 #include <cstdarg>
 #include <unordered_map>
+#include <queue>
+#include <tuple>
 #include "debug_shared.h"
 
 // ----------------------------------------------------------------------------
@@ -1807,12 +1809,12 @@ static Color artisticPalette(uint8_t id) {
         case WINDOW_CORE:     return Color{ 255, 232, 164, 255 };
         case PORTAL_CORE:     return Color{ 226, 170, 255, 255 };
         case CLOUD:           return Color{ 246, 248, 255, 255 };
-        case BANNER_PURPLE:   return Color{ 104, 52, 156, 255 };
-        case BANNER_GOLD:     return Color{ 226, 170, 62, 255 };
-        case CLOUD_SOFT:      return Color{ 238, 242, 255, 255 };
+        case BANNER_PURPLE:   return Color{ 66, 30, 108, 255 };
+        case BANNER_GOLD:     return Color{ 198, 142, 52, 255 };
+        case CLOUD_SOFT:      return Color{ 188, 194, 224, 255 };
         case WATERFALL:       return Color{ 92, 196, 238, 255 };
-        case LEAVES_VOID:     return Color{ 54, 138, 62, 255 };
-        case LEAVES_VOID_PINK:return Color{ 226, 112, 158, 255 };
+        case LEAVES_VOID:     return Color{ 30, 88, 48, 255 };
+        case LEAVES_VOID_PINK:return Color{ 164, 70, 108, 255 };
         case SNOW:            return Color{ 238, 246, 255, 255 };
         case PRODUCE_RED:     return Color{ 206, 72, 52, 255 };
         case PRODUCE_YELLOW:  return Color{ 238, 196, 64, 255 };
@@ -1820,7 +1822,7 @@ static Color artisticPalette(uint8_t id) {
         case STONE_BRICK:     return Color{ 142, 132, 122, 255 };
         case GLASS:           return Color{ 150, 214, 226, 255 };
         case ROOF_DARK:       return Color{ 104, 52, 48, 255 };
-        case CLOTH_BLUE:      return Color{ 62, 96, 168, 255 };
+        case CLOTH_BLUE:      return Color{ 38, 58, 122, 255 };
         case HAY:             return Color{ 214, 178, 84, 255 };
         case CLAY:            return Color{ 176, 102, 70, 255 };
         case FLOWER_PURPLE:   return Color{ 150, 92, 210, 255 };
@@ -4474,8 +4476,8 @@ static bool findBiomeEntranceSite(Vector2 anchor, int kind, int& outX, int& outZ
     return bestScore < 1000000000;
 }
 static void placeBiomeDungeonEntrance(int cx, int cz, int baseY, int kind, uint32_t seed) {
-    uint8_t floorA = kind==1?GRASS:(kind==2?ROCK:STONE_LIGHT);
-    uint8_t floorB = kind==1?MOSS:(kind==2?STONE_WORN:PLASTER);
+    uint8_t floorA = kind==1?GRASS:(kind==2?ROCK:STONE_WORN);
+    uint8_t floorB = kind==1?MOSS:(kind==2?STONE_WORN:STONE_BRICK);
     uint8_t pillar = kind==1?BARK:(kind==2?ROCK_DARK:STONE_BRICK);
     uint8_t trim = kind==1?LEAVES_LIGHT:(kind==2?SNOW:CLOTH_BLUE);
     uint8_t core = kind==1?MUSHROOM_GLOW:(kind==2?WINDOW_AMBER:WINDOW_CORE);
@@ -4504,7 +4506,7 @@ static void placeBiomeDungeonEntrance(int cx, int cz, int baseY, int kind, uint3
         for (int y=1;y<=14;y++) for (int dz=-1;dz<=1;dz++) for (int dx=-1;dx<=1;dx++) {
             uint8_t m=pillar;
             if (kind==2 && y%5==0) m=ORE;
-            if (kind==3 && y%4==0) m=STONE_LIGHT;
+            if (kind==3 && y%4==0) m=STONE_WORN;
             if (kind==1 && y>10 && abs(dx)+abs(dz)<2) m=LEAVES;
             decoSet(px+dx,baseY+y,cz-3+dz,m);
         }
@@ -4525,7 +4527,7 @@ static void placeBiomeDungeonEntrance(int cx, int cz, int baseY, int kind, uint3
                  Color{255,184,96,255},4.4f,1.1f,LIGHT_LANTERN,hash3D(bx,0,bz,seed)*6.0f,0.0f);
         occMark(bx,bz,true);
     }
-    decoBox(cx-7,baseY+14,cz-4,cx+7,baseY+15,cz-2,kind==1?WOOD_DARK:(kind==2?ROCK:STONE_LIGHT));
+    decoBox(cx-7,baseY+14,cz-4,cx+7,baseY+15,cz-2,kind==1?WOOD_DARK:(kind==2?ROCK:STONE_WORN));
     if (kind==1) {
         for(int dx=-8;dx<=8;dx+=2) decoSet(cx+dx,baseY+16,cz-3,(dx%4==0)?FLOWER_PINK:LEAVES_LIGHT);
         for(int side=-1;side<=1;side+=2) {
@@ -5753,16 +5755,19 @@ static void buildChunkMesh(int cx, int cz) {
 // lo stesso sistema con seed derivato: layout deterministico, collisioni
 // proprie, camera cutaway e ritorno esatto al punto di ingresso.
 // ----------------------------------------------------------------------------
-constexpr int DUN_X = 112, DUN_Y = 36, DUN_Z = 96;
+constexpr int DUN_X = 240, DUN_Y = 36, DUN_Z = 198; // mappa articolata allargata (tutti i biomi)
 static std::vector<uint8_t> gDunGrid, gDunCarved, gDunBlocked;
 static std::vector<LightSource> gDunLights;
-struct DunRoom { int x, z, w, d; const char* name; };
+struct DunRoom { int x, z, w, d; const char* name; int role; int degree; int depth; int shape; int variant; };
 static std::vector<DunRoom> gDunRooms;
+struct DunEdge { int a, b, width; bool horizFirst; bool loop; };
+static std::vector<DunEdge> gDunEdges;
 struct DunLoot { int x, z; bool taken; };
 static std::vector<DunLoot> gDunLoot;
-static int gDunDoorX = 80, gDunDoorZ = 58;
-static bool gDunDoorOpen = false;
+static int gDunDoorX = 80, gDunDoorZ = 58, gDunDoorSpan = 5;
+static bool gDunDoorOpen = false, gDunDoorHorizontal = false;
 static Vector2 gDunSpawn{20, 56}, gDunExit{14, 50}, gDunVault{92, 58};
+static Vector2 gDunAltar{61, 63}, gDunPool{61, 21}, gDunBridgeSpot{39, 58};
 static long gDunVertices = 0;
 static int gDunKind = 0;
 static inline size_t dunIdx(int x,int y,int z){ return ((size_t)x*DUN_Y+y)*DUN_Z+z; }
@@ -5782,11 +5787,36 @@ static void dunCarveRect(int x,int z,int w,int d,uint32_t seed){
         float h=hash3D(xx,0,zz,seed);
         uint8_t fm = gDunKind==1 ? (h<0.42f?GRASS:(h<0.72f?MOSS:PATH_DIRT)) :
                      gDunKind==2 ? (h<0.18f?SNOW:(h<0.58f?ROCK:STONE_WORN)) :
-                     gDunKind==3 ? (h<0.55f?STONE_LIGHT:(h<0.82f?PLASTER:MORTAR)) :
+                     gDunKind==3 ? (h<0.48f?STONE_WORN:(h<0.80f?STONE_BRICK:ROCK_DARK)) :
                      (h<0.16f?MOSS:(h<0.55f?STONE_WORN:STONE_LIGHT));
         dunSet(xx,0,zz,fm);
-        if((xx%8==0||zz%8==0)&&h<0.7f) dunSet(xx,0,zz,gDunKind==1?PATH_STONE:MORTAR);
+        if((xx%8==0||zz%8==0)&&h<0.7f) dunSet(xx,0,zz,gDunKind==1?PATH_STONE:(gDunKind==3?ROCK_DARK:MORTAR));
     }
+}
+// Forma stanza: 0 rettangolo, 1 L (angolo tagliato), 2 T (barra+stelo),
+// 3 croce. variant sceglie rotazione/angolo. Centro sempre scavato.
+static bool dunRoomCell(const DunRoom& r,int x,int z){
+    int lx=x-r.x, lz=z-r.z;
+    if(lx<0||lx>=r.w||lz<0||lz>=r.d) return false;
+    if(r.shape==1){ int cw=r.w*45/100, cd=r.d*45/100;
+        bool inX=(r.variant&1)?(lx>=r.w-cw):(lx<cw);
+        bool inZ=(r.variant&2)?(lz>=r.d-cd):(lz<cd);
+        return !(inX&&inZ); }
+    if(r.shape==2){ int bar=r.d*42/100, stem=r.w*40/100;
+        int sx=(r.w-stem)/2;
+        if(r.variant==0) return lz<bar || (lx>=sx&&lx<sx+stem);
+        if(r.variant==1) return lz>=r.d-bar || (lx>=sx&&lx<sx+stem);
+        int barX=r.w*42/100, stemZ=r.d*40/100, sz=(r.d-stemZ)/2;
+        if(r.variant==2) return lx<barX || (lz>=sz&&lz<sz+stemZ);
+        return lx>=r.w-barX || (lz>=sz&&lz<sz+stemZ); }
+    if(r.shape==3){ int armX=r.w*38/100, armZ=r.d*38/100;
+        int sx=(r.w-armX)/2, sz=(r.d-armZ)/2;
+        return (lx>=sx&&lx<sx+armX)||(lz>=sz&&lz<sz+armZ); }
+    return true;
+}
+static void dunCarveRoom(const DunRoom& r,uint32_t seed){
+    for(int z=r.z;z<r.z+r.d;z++)for(int x=r.x;x<r.x+r.w;x++)
+        if(dunRoomCell(r,x,z)) dunCarveRect(x,z,1,1,seed);
 }
 static void dunCorridor(int x0,int z0,int x1,int z1,int width,uint32_t seed){
     int x=x0,z=z0;
@@ -5823,27 +5853,279 @@ static void generateDungeon(uint32_t seed, int kind=0){
     gDunGrid.assign((size_t)DUN_X*DUN_Y*DUN_Z,AIR);
     gDunCarved.assign((size_t)DUN_X*DUN_Z,0);
     gDunBlocked.assign((size_t)DUN_X*DUN_Z,0);
-    gDunLights.clear(); gDunRooms.clear(); gDunLoot.clear(); gDunDoorOpen=false;
-    if (kind==1) gDunRooms={ {8,42,26,28,"Radura"}, {8,8,30,24,"Bosco funghi"},
-                {46,8,30,26,"Stagno"}, {84,10,22,24,"Cascata"},
-                {44,50,30,28,"Albero antico"}, {84,48,22,24,"Tesoro"} };
-    else if (kind==2) gDunRooms={ {8,42,26,28,"Ingresso"}, {8,8,30,24,"Vetta"},
-                {46,8,30,26,"Forgia"}, {84,10,22,24,"Lago ghiacciato"},
-                {44,50,30,28,"Altare roccia"}, {84,48,22,24,"Tesoro"} };
-    else if (kind==3) gDunRooms={ {8,42,26,28,"Atrio Sky Citadel"}, {8,8,30,24,"Torri blu"},
-                {46,8,30,26,"Piazza cristallo"}, {84,10,22,24,"Grand Hall"},
-                {44,50,30,28,"Ponte e trono"}, {84,48,22,24,"Tesoro"} };
-    else gDunRooms={ {8,42,26,28,"Ingresso"}, {8,8,30,24,"Caverna cristalli"},
-                {46,8,30,26,"Sala lava"}, {84,10,22,24,"Cisterna"},
-                {44,50,30,28,"Altare"}, {84,48,22,24,"Tesoro"} };
-    for(auto &r:gDunRooms) dunCarveRect(r.x,r.z,r.w,r.d,seed);
-    dunCorridor(21,42,21,32,7,seed);       // ingresso -> cristalli
-    dunCorridor(38,20,46,20,7,seed);       // cristalli -> lava
-    dunCorridor(76,21,84,21,7,seed);       // lava -> cisterna
-    dunCorridor(61,34,61,50,7,seed);       // lava -> altare
-    dunCorridor(34,58,44,58,7,seed);       // ingresso -> altare
-    dunCorridor(74,58,84,58,7,seed);       // altare -> tesoro (porta)
-    dunCorridor(95,34,95,48,6,seed);       // cisterna -> tesoro, loop
+    gDunLights.clear(); gDunRooms.clear(); gDunEdges.clear(); gDunLoot.clear(); gDunDoorOpen=false;
+
+    // ---- Generatore layout articolato (schizzo Leonardo) ----
+    // Stanze rettangolari di dimensioni diverse e sfalsate, collegate da
+    // corridoi a L anche lunghi: albero (rami/dead-end) + loop extra.
+    // Deterministico da seed+kind: ogni ingresso/bioma ha la sua mappa.
+    uint32_t rngState = seed ^ (0x9e3779b9u * (uint32_t)(kind+1));
+    auto rnd=[&](){ rngState ^= rngState<<13; rngState ^= rngState>>17; rngState ^= rngState<<5;
+                    return (rngState>>8) * (1.0f/16777216.0f); };
+    auto rndi=[&](int lo,int hi){ return lo + (int)(rnd()*(float)(hi-lo+1)); };
+    // Mappa larga e vuota: stanze lontane, gap grandi (void tra isole),
+    // dimensioni/aspetti molto vari, forme L/T/croce. Niente griglia.
+    const int targetRooms = (kind==1||kind==3) ? rndi(12,14) : rndi(13,15);
+    for(int attempt=0; attempt<16000 && (int)gDunRooms.size()<targetRooms; attempt++){
+        float relax = attempt>11000 ? 0.45f : (attempt>6500 ? 0.7f : 1.0f);
+        int w,d; float aspect=rnd();
+        if(aspect<0.16f){ w=rndi(28,40); d=rndi(10,15); }        // sala lunga
+        else if(aspect<0.32f){ w=rndi(10,15); d=rndi(26,38); }   // sala verticale
+        else if(aspect<0.55f){ w=rndi(11,17); d=rndi(10,16); }   // piccola
+        else if(aspect<0.85f){ w=rndi(16,25); d=rndi(14,23); }   // media
+        else { w=rndi(24,34); d=rndi(20,29); }                   // grande
+        int x = rndi(5, DUN_X-6-w);
+        int z = rndi(5, DUN_Z-6-d);
+        int gap = (int)(rndi(15,23)*relax);
+        bool ok=true;
+        for(auto&r:gDunRooms){
+            if(x-gap < r.x+r.w && x+w+gap > r.x && z-gap < r.z+r.d && z+d+gap > r.z) ok=false;
+            int dcx=(x+w/2)-(r.x+r.w/2), dcz=(z+d/2)-(r.z+r.d/2);
+            if(dcx*dcx+dcz*dcz < (int)(44*relax)*(int)(44*relax)) ok=false;
+        }
+        if(ok){
+            float sh=rnd(); int shape = sh<0.34f?0:(sh<0.62f?1:(sh<0.86f?2:3));
+            if(w<15||d<13) shape = (sh<0.6f?0:1); // piccole: niente T/croce strozzate
+            gDunRooms.push_back(DunRoom{x,z,w,d,"Stanza",0,0,0,shape,rndi(0,3)});
+        }
+    }
+    const int nR=(int)gDunRooms.size();
+    auto center=[&](int i){ return std::pair<int,int>{gDunRooms[i].x+gDunRooms[i].w/2,
+                                                       gDunRooms[i].z+gDunRooms[i].d/2}; };
+    auto dist2=[&](int a,int b){ auto A=center(a),B=center(b);
+        float dx=(float)(A.first-B.first),dz=(float)(A.second-B.second); return dx*dx+dz*dz; };
+    // Percorso corridoio squadrato tra centri: A* Manhattan con penalita'
+    // di svolta (forme a L/Z come lo schizzo) che evita le stanze terze
+    // allargate di meta' larghezza, cosi' lo scavo non apre varchi extra
+    // e la porta del tesoro sigilla davvero l'unico ingresso.
+    auto corridorPathDirect=[&](int ax,int az,int bx,int bz,int a,int b,bool horizFirst,int width=6){
+        std::pair<int,int> A{ax,az},B{bx,bz};
+        const int W=DUN_X,H=DUN_Z,N=W*H;
+        auto idx=[&](int x,int z){return z*W+x;};
+        std::vector<float> gscore(N,1e30f);
+        std::vector<int> parent(N,-1), pdir(N,-1);
+        std::vector<uint8_t> closed(N,0);
+        using Node=std::tuple<float,int>;
+        std::priority_queue<Node,std::vector<Node>,std::greater<Node>> open;
+        int start=idx(A.first,A.second), goal=idx(B.first,B.second);
+        gscore[start]=0; open.push({0.0f,start});
+        const int dirs[4][2]={{1,0},{-1,0},{0,1},{0,-1}};
+        const int orderH[4]={0,1,2,3}, orderV[4]={2,3,0,1};
+        const int* order=horizFirst?orderH:orderV;
+        int expand=width/2+1;
+        auto blockedCell=[&](int x,int z){
+            if(x<2||x>=W-2||z<2||z>=H-2) return true;
+            for(int i=0;i<nR;i++){ if(i==a||i==b) continue; auto&r=gDunRooms[i];
+                if(x>=r.x-expand&&x<r.x+r.w+expand&&z>=r.z-expand&&z<r.z+r.d+expand) return true; }
+            return false;
+        };
+        while(!open.empty()){
+            auto [f,cur]=open.top(); open.pop();
+            if(closed[cur]) continue; closed[cur]=1;
+            if(cur==goal) break;
+            int cx=cur%W, cz=cur/W;
+            for(int oi=0;oi<4;oi++){ int di=order[oi];
+                int nx=cx+dirs[di][0], nz=cz+dirs[di][1];
+                if(blockedCell(nx,nz)) continue;
+                int ni=idx(nx,nz);
+                if(closed[ni]) continue;
+                float ng=gscore[cur]+1.0f+((pdir[cur]>=0&&pdir[cur]!=di)?1.1f:0.0f);
+                if(ng<gscore[ni]){ gscore[ni]=ng; parent[ni]=cur; pdir[ni]=di;
+                    float h=(float)(abs(nx-B.first)+abs(nz-B.second));
+                    open.push({ng+h,ni}); }
+            }
+        }
+        std::vector<std::pair<int,int>> path;
+        if(parent[goal]>=0||goal==start){
+            for(int cur=goal;cur>=0;cur=parent[cur]) path.push_back({cur%W,cur/W});
+            std::reverse(path.begin(),path.end());
+            return path;
+        }
+        int x=A.first,z=A.second; path.push_back({x,z});
+        auto stepX=[&](){ while(x!=B.first){ x+=(B.first>x?1:-1); path.push_back({x,z}); } };
+        auto stepZ=[&](){ while(z!=B.second){ z+=(B.second>z?1:-1); path.push_back({x,z}); } };
+        if(horizFirst){ stepX(); stepZ(); } else { stepZ(); stepX(); }
+        return path;
+    };
+    // Corridoi lunghi con gomiti veri: waypoint sfalsato a meta' percorso
+    // (anche due per tratte lunghissime), come lo schizzo a mano.
+    auto corridorPath=[&](int a,int b,bool horizFirst,int width=6){
+        auto A=center(a),B=center(b);
+        int manhattan=abs(A.first-B.first)+abs(A.second-B.second);
+        if(manhattan<58) return corridorPathDirect(A.first,A.second,B.first,B.second,a,b,horizFirst,width);
+        int nWp = manhattan>124?2:1;
+        std::vector<std::pair<int,int>> pts; pts.push_back(A);
+        for(int i=1;i<=nWp;i++){
+            float t=(float)i/(float)(nWp+1);
+            int mx=(int)(A.first+(B.first-A.first)*t);
+            int mz=(int)(A.second+(B.second-A.second)*t);
+            float h=hash3D(a*7+i,b*13-i,29,seed);
+            int off=(int)((h-0.5f)*2.0f*26.0f);
+            if(abs(off)<14) off=(off<0?-1:1)*rndi(14,24);
+            bool horizMain=abs(B.first-A.first)>=abs(B.second-A.second);
+            int wx=horizMain?mx:mx+off, wz=horizMain?mz+off:mz;
+            wx=std::max(8,std::min(DUN_X-9,wx)); wz=std::max(8,std::min(DUN_Z-9,wz));
+            auto insideThird=[&](int px,int pz){
+                for(int r2=0;r2<nR;r2++){ if(r2==a||r2==b) continue; auto&r=gDunRooms[r2];
+                    if(px>=r.x-6&&px<r.x+r.w+6&&pz>=r.z-6&&pz<r.z+r.d+6) return true; }
+                return false; };
+            if(insideThird(wx,wz)){ int wx2=horizMain?mx:mx-off, wz2=horizMain?mz-off:mz;
+                wx2=std::max(8,std::min(DUN_X-9,wx2)); wz2=std::max(8,std::min(DUN_Z-9,wz2));
+                if(!insideThird(wx2,wz2)){wx=wx2;wz=wz2;} }
+            pts.push_back({wx,wz});
+        }
+        pts.push_back(B);
+        std::vector<std::pair<int,int>> full;
+        for(size_t i=0;i+1<pts.size();i++){
+            auto seg=corridorPathDirect(pts[i].first,pts[i].second,pts[i+1].first,pts[i+1].second,
+                                        a,b,(i%2==0)?horizFirst:!horizFirst,width);
+            for(size_t j=(i==0?0:1);j<seg.size();j++) full.push_back(seg[j]);
+        }
+        return full;
+    };
+    auto pathHitsRoom=[&](const std::vector<std::pair<int,int>>& path,int a,int b){
+        for(auto&pt:path) for(int i=0;i<nR;i++){ if(i==a||i==b) continue; auto&r=gDunRooms[i];
+            if(pt.first>=r.x-1&&pt.first<r.x+r.w+1&&pt.second>=r.z-1&&pt.second<r.z+r.d+1) return true; }
+        return false;
+    };
+    // Albero di copertura minimo (Prim) con jitter: rami e dead-end naturali.
+    std::vector<int> inTree(nR,0); inTree[0]=1;
+    for(int added=1; added<nR; added++){
+        float best=1e30f; int ba=-1,bb=-1;
+        for(int a=0;a<nR;a++) if(inTree[a]) for(int b=0;b<nR;b++) if(!inTree[b]){
+            float score=dist2(a,b)*(0.62f+0.76f*hash3D(a,b,7,seed));
+            if(score<best){best=score;ba=a;bb=b;}
+        }
+        bool hf = hash3D(ba,bb,11,seed)<0.5f;
+        if(pathHitsRoom(corridorPath(ba,bb,hf),ba,bb)) hf=!hf;
+        int width = (added%3==0)?4:5;
+        gDunEdges.push_back(DunEdge{ba,bb,width,hf,false});
+        inTree[bb]=1;
+    }
+    auto degree=[&](int i){ int dg=0; for(auto&e:gDunEdges) if(e.a==i||e.b==i) dg++; return dg; };
+    // Ruoli: spawn a sud-ovest, altare il piu' lontano nel grafo,
+    // tesoro dead-end lontano (niente loop su di lui: la porta deve servire).
+    int spawnRoom=0; float spawnScore=-1e30f;
+    for(int i=0;i<nR;i++){ auto c=center(i); float sc=(float)c.second*1.4f-(float)c.first;
+        if(gDunRooms[i].w>=14&&gDunRooms[i].d>=12&&sc>spawnScore){spawnScore=sc;spawnRoom=i;} }
+    std::vector<int> depth(nR,-1); depth[spawnRoom]=0;
+    for(int iter=0;iter<nR;iter++) for(auto&e:gDunEdges){
+        if(depth[e.a]>=0&&depth[e.b]<0) depth[e.b]=depth[e.a]+1;
+        if(depth[e.b]>=0&&depth[e.a]<0) depth[e.a]=depth[e.b]+1;
+    }
+    int altarRoom=spawnRoom, treasureRoom=-1;
+    for(int i=0;i<nR;i++){ gDunRooms[i].depth=depth[i];
+        if(i!=spawnRoom&&depth[i]>=depth[altarRoom]&&gDunRooms[i].w>=15) altarRoom=i; }
+    float treasureScore=-1.0f;
+    for(int i=0;i<nR;i++){ if(i==spawnRoom||i==altarRoom) continue;
+        float sc=(degree(i)==1?100.0f:0.0f)+(float)depth[i]*7.0f+(float)sqrtf(dist2(i,spawnRoom))*0.22f;
+        if(sc>treasureScore){treasureScore=sc;treasureRoom=i;} }
+    // Loop extra: scorciatoie tra stanze vicine non gia' collegate.
+    int loopsWanted=rndi(3,4), loopsAdded=0;
+    std::vector<std::pair<float,std::pair<int,int>>> cand;
+    for(int a=0;a<nR;a++) for(int b=a+1;b<nR;b++){
+        bool linked=false; for(auto&e:gDunEdges) if((e.a==a&&e.b==b)||(e.a==b&&e.b==a)) linked=true;
+        if(!linked&&a!=treasureRoom&&b!=treasureRoom) cand.push_back({fabsf(sqrtf(dist2(a,b))-68.0f),{a,b}});
+    }
+    std::sort(cand.begin(),cand.end());
+    for(auto&cd:cand){ if(loopsAdded>=loopsWanted) break; int a=cd.second.first,b=cd.second.second;
+        if(cd.first>52.0f) continue;
+        if(degree(a)>=4||degree(b)>=4) continue;
+        bool hf=hash3D(a,b,13,seed)<0.5f;
+        if(pathHitsRoom(corridorPath(a,b,hf),a,b)){ hf=!hf;
+            if(pathHitsRoom(corridorPath(a,b,hf),a,b)) continue; }
+        gDunEdges.push_back(DunEdge{a,b,4,hf,true}); loopsAdded++;
+    }
+    // Corridoio piu' lungo = ponte principale (dressing castello/lanterne).
+    int longestEdge=0; float longestLen=-1;
+    for(int i=0;i<(int)gDunEdges.size();i++){ auto A=center(gDunEdges[i].a),B=center(gDunEdges[i].b);
+        float len=(float)(abs(A.first-B.first)+abs(A.second-B.second));
+        if(len>longestLen){longestLen=len;longestEdge=i;} }
+    gDunEdges[longestEdge].width=6;
+    // Stanza pozza/fontana: grande, a meta' percorso.
+    int poolRoom=-1; float poolScore=-1;
+    for(int i=0;i<nR;i++){ if(i==spawnRoom||i==altarRoom||i==treasureRoom) continue;
+        float sc=(float)(gDunRooms[i].w*gDunRooms[i].d)-fabsf((float)depth[i]-(float)depth[altarRoom]*0.5f)*46.0f;
+        if(sc>poolScore){poolScore=sc;poolRoom=i;} }
+    for(int i=0;i<nR;i++){
+        gDunRooms[i].degree=degree(i);
+        gDunRooms[i].role = i==spawnRoom?1:(i==altarRoom?2:(i==treasureRoom?3:(i==poolRoom?4:(degree(i)==1?5:0))));
+    }
+    // Stanze speciali rettangolari: portale, altare, porta tesoro puliti.
+    gDunRooms[spawnRoom].shape=0; gDunRooms[altarRoom].shape=0; gDunRooms[treasureRoom].shape=0; gDunRooms[poolRoom].shape=0;
+    static const char* names0[]={"Ingresso","Caverna cristalli","Sala lava","Cisterna","Altare","Tesoro","Cunicolo","Galleria","Antro","Camera buia","Vicolo cieco","Cripta"};
+    static const char* names1[]={"Radura","Bosco funghi","Stagno","Cascata","Albero antico","Tesoro","Sentiero","Claro","Sottobosco","Grotta verde","Vicolo cieco","Serra"};
+    static const char* names2[]={"Ingresso","Vetta","Forgia","Lago ghiacciato","Altare roccia","Tesoro","Cunicolo","Galleria","Miniera","Camera fredda","Vicolo cieco","Fucina"};
+    static const char* names3[]={"Atrio Sky Citadel","Torri blu","Piazza cristallo","Grand Hall","Ponte e trono","Tesoro","Loggia","Galleria","Corte","Camera alta","Vicolo cieco","Cappella"};
+    const char** names = kind==1?names1:(kind==2?names2:(kind==3?names3:names0));
+    int nameIdx=6;
+    for(int i=0;i<nR;i++){
+        int role=gDunRooms[i].role;
+        gDunRooms[i].name = role==1?names[0]:(role==2?names[4]:(role==3?names[5]:
+                            (role==4?names[2]:(role==5?names[10]:names[std::min(nameIdx++,11)]))));
+    }
+    // Scavo stanze e corridoi.
+    for(auto&r:gDunRooms) dunCarveRoom(r,seed);
+    long corridorCells=0;
+    for(auto&e:gDunEdges){
+        auto path=corridorPath(e.a,e.b,e.horizFirst,e.width);
+        corridorCells+=(long)path.size();
+        for(auto&pt:path) dunCarveRect(pt.first-e.width/2,pt.second-e.width/2,e.width,e.width,seed);
+    }
+    auto roomCenter=[&](int i){ auto c=center(i); return Vector2{(float)c.first,(float)c.second}; };
+    gDunSpawn=roomCenter(spawnRoom); gDunVault=roomCenter(treasureRoom);
+    gDunAltar=roomCenter(altarRoom); gDunPool=roomCenter(poolRoom);
+    { auto path=corridorPath(gDunEdges[longestEdge].a,gDunEdges[longestEdge].b,gDunEdges[longestEdge].horizFirst,gDunEdges[longestEdge].width);
+      auto mid=path[path.size()/2]; gDunBridgeSpot={(float)mid.first,(float)mid.second}; }
+    // Uscita: portale sulla parete nord della stanza spawn.
+    { auto&r=gDunRooms[spawnRoom]; int cx=r.x+r.w/2;
+      gDunExit={(float)cx,(float)(r.z+3)};
+      gDunSpawn={(float)cx,(float)std::min(r.z+r.d-4,r.z+9)};
+      for(int y=1;y<=11;y++)for(int x=cx-3;x<=cx+3;x++)
+          dunSet(x,y,r.z+1,(x>=cx-1&&x<=cx+1&&y>=3&&y<=9)?(kind==1?MUSHROOM_GLOW:(kind==2?WINDOW_AMBER:PORTAL_CORE)):ROCK_DARK);
+      for(int i=0;i<4;i++) dunBox(cx-3,1+i,r.z+2+i,cx+3,1+i,r.z+2+i,STONE_WORN);
+      for(int dz=0;dz<=4;dz++)for(int dx=-3;dx<=3;dx++) gDunBlocked[dunMapIdx(cx+dx,r.z+1+dz)]=1;
+      dunLight(cx,8,r.z+4,Color{176,112,255,255},5.0f,1.25f,LIGHT_PORTAL);
+    }
+    // Porta del tesoro: sigilla il perimetro della stanza lasciando solo
+    // il canale del suo corridoio, con porta apribile sul canale. Cosi'
+    // eventuali innesti di altri corridoi non creano bypass.
+    { int ei=-1; for(int i=0;i<(int)gDunEdges.size();i++)
+          if(gDunEdges[i].a==treasureRoom||gDunEdges[i].b==treasureRoom) ei=i;
+      auto&e=gDunEdges[ei];
+      // Stessa direzione dello scavo: A* inverso potrebbe scegliere altra via.
+      auto path=corridorPath(e.a,e.b,e.horizFirst,e.width);
+      if(e.a==treasureRoom) std::reverse(path.begin(),path.end());
+      auto&r=gDunRooms[treasureRoom]; int entry=(int)path.size()-1;
+      for(int i=0;i<(int)path.size();i++)
+          if(path[i].first>=r.x&&path[i].first<r.x+r.w&&path[i].second>=r.z&&path[i].second<r.z+r.d){entry=i;break;}
+      int di=std::max(1,entry-1);
+      gDunDoorX=path[di].first; gDunDoorZ=path[di].second; gDunDoorSpan=e.width+2;
+      gDunDoorHorizontal = path[entry].first==path[di].first; // ingresso verticale -> muro lungo X
+      // Mura perimetrali su ogni altro varco verso l'esterno scavato.
+      for(int z=r.z;z<r.z+r.d;z++)for(int x=r.x;x<r.x+r.w;x++){
+          if(x!=r.x&&x!=r.x+r.w-1&&z!=r.z&&z!=r.z+r.d-1) continue;
+          bool outsideCarved=false;
+          const int dd[4][2]={{1,0},{-1,0},{0,1},{0,-1}};
+          for(auto&d:dd){ int nx=x+d[0],nz=z+d[1];
+              if(nx>=0&&nx<DUN_X&&nz>=0&&nz<DUN_Z&&
+                 !(nx>=r.x&&nx<r.x+r.w&&nz>=r.z&&nz<r.z+r.d)&&gDunCarved[dunMapIdx(nx,nz)])
+                  outsideCarved=true; }
+          if(!outsideCarved) continue;
+          int distEntry=abs(x-path[entry].first)+abs(z-path[entry].second);
+          if(distEntry<=e.width/2+1) continue; // canale d'ingresso, chiuso dalla porta
+          dunBox(x,1,z,x,8,z,STONE_BRICK);
+          gDunBlocked[dunMapIdx(x,z)]=1;
+      }
+      for(int o=-gDunDoorSpan/2;o<=gDunDoorSpan/2;o++){
+          int x=gDunDoorHorizontal?gDunDoorX+o:gDunDoorX;
+          int z=gDunDoorHorizontal?gDunDoorZ:gDunDoorZ+o;
+          dunBox(x,1,z,x,8,z,(o==0)?IRON:WOOD_DARK);
+          if(x>=0&&x<DUN_X&&z>=0&&z<DUN_Z) gDunBlocked[dunMapIdx(x,z)]=1;
+      }
+      if(gDunDoorHorizontal) dunBox(gDunDoorX-3,9,gDunDoorZ,gDunDoorX+3,10,gDunDoorZ,kind==3?STONE_WORN:STONE_LIGHT);
+      else dunBox(gDunDoorX,9,gDunDoorZ-3,gDunDoorX,10,gDunDoorZ+3,kind==3?STONE_WORN:STONE_LIGHT);
+    }
     // Pareti cutaway: nord/est alte, sud/ovest basse per camera isometrica.
     for(int z=0;z<DUN_Z;z++)for(int x=0;x<DUN_X;x++){
         if(gDunCarved[dunMapIdx(x,z)]) continue;
@@ -5859,119 +6141,165 @@ static void generateDungeon(uint32_t seed, int kind=0){
         if(kind==3) h=(cN||cE)?12:4;
         h+= (hash3D(x,9,z,seed)<0.18f)?-2:0;
         for(int y=0;y<h;y++){
+            if(dunGet(x,y,z)!=AIR) continue; // portale uscita gia' piazzato
             float hh=hash3D(x,y,z,seed+3u);
             uint8_t wm = kind==1 ? (y>5?(hh<0.65f?LEAVES:LEAVES_DARK):(hh<0.35f?BARK:MOSS)) :
                          kind==2 ? (hh<0.10f?ORE:(hh<0.48f?ROCK:(hh<0.78f?ROCK_DARK:CLIFF))) :
-                         kind==3 ? (hh<0.22f?PLASTER:(hh<0.62f?STONE_LIGHT:STONE_BRICK)) :
+                         kind==3 ? (hh<0.16f?STONE_WORN:(hh<0.58f?STONE_BRICK:ROCK_DARK)) :
                          (hh<0.14f?MOSS:(hh<0.45f?STONE_BRICK:(hh<0.72f?ROCK:ROCK_DARK)));
             dunSet(x,y,z,wm);
         }
         if(h>=8) dunSet(x,h,z,kind==1?LEAVES_LIGHT:(kind==2?SNOW:(kind==3?CLOTH_BLUE:STONE_LIGHT)));
     }
-    // Basamento roccioso scuro attorno alle stanze: niente isola fluttuante.
+    // Basamento attorno a stanze/corridoi: isola solida, niente buchi.
     for(int z=0;z<DUN_Z;z++)for(int x=0;x<DUN_X;x++){
         if(gDunCarved[dunMapIdx(x,z)]) continue;
         bool near=false;
-        for(int dz=-5;dz<=5&&!near;dz++)for(int dx=-5;dx<=5;dx++){
+        for(int dz=-4;dz<=4&&!near;dz++)for(int dx=-4;dx<=4;dx++){
             int nx=x+dx,nz=z+dz;
             if(nx>=0&&nx<DUN_X&&nz>=0&&nz<DUN_Z&&gDunCarved[dunMapIdx(nx,nz)]){near=true;break;}
         }
         if(near) for(int y=0;y<3;y++) if(dunGet(x,y,z)==AIR)
-            dunSet(x,y,z,kind==1?(y==2?GRASS_DARK:PATH_DIRT):(kind==3?CLOUD:ROCK_DARK));
+            dunSet(x,y,z,kind==1?(y==2?GRASS_DARK:PATH_DIRT):(kind==3?METAL_DARK:ROCK_DARK));
     }
-    // Pilastri, archi e travi parziali: soffitto suggerito senza coprire vista.
-    for(auto &r:gDunRooms){
+    // Punti da non ostruire: bocche dei corridoi, spawn, uscita, porta.
+    std::vector<std::pair<int,int>> keepClear;
+    keepClear.push_back({(int)gDunSpawn.x,(int)gDunSpawn.y});
+    keepClear.push_back({(int)gDunExit.x,(int)gDunExit.y});
+    keepClear.push_back({gDunDoorX,gDunDoorZ});
+    for(auto&e:gDunEdges){ auto path=corridorPath(e.a,e.b,e.horizFirst);
+        for(size_t i=0;i<path.size();i+=3) keepClear.push_back(path[i]); }
+    auto clearOf=[&](int x,int z,int rad){
+        for(auto&pt:keepClear){ int dx=x-pt.first,dz=z-pt.second;
+            if(dx*dx+dz*dz<rad*rad) return false; }
+        return true;
+    };
+    auto freeCell=[&](int x,int z){
+        return x>1&&x<DUN_X-2&&z>1&&z<DUN_Z-2&&gDunCarved[dunMapIdx(x,z)]&&
+               !gDunBlocked[dunMapIdx(x,z)]&&dunGet(x,1,z)==AIR;
+    };
+    // Pilastri agli angoli delle stanze grandi.
+    for(auto&r:gDunRooms){ if(r.w<16||r.d<14) continue;
         const int px[4]={r.x+2,r.x+r.w-3,r.x+2,r.x+r.w-3};
         const int pz[4]={r.z+2,r.z+2,r.z+r.d-3,r.z+r.d-3};
-        for(int i=0;i<4;i++){ dunBox(px[i],1,pz[i],px[i]+1,11,pz[i]+1,
-                kind==1?BARK:(kind==2?ROCK_DARK:STONE_BRICK));
+        for(int i=0;i<4;i++){ if(!clearOf(px[i],pz[i],6)) continue;
+            dunBox(px[i],1,pz[i],px[i]+1,11,pz[i]+1,kind==1?BARK:(kind==2?ROCK_DARK:STONE_BRICK));
             dunBox(px[i]-1,11,pz[i]-1,px[i]+2,12,pz[i]+2,
                 kind==1?LEAVES:(kind==2?SNOW:(kind==3?CLOTH_BLUE:STONE_LIGHT)));
-            gDunBlocked[dunMapIdx(px[i],pz[i])]=1; }
-        if(kind!=3) for(int x=r.x+4;x<r.x+r.w-2;x+=16) dunBox(x,12,r.z+2,x,12,r.z+r.d-3,WOOD_DARK);
+            gDunBlocked[dunMapIdx(px[i],pz[i])]=1; gDunBlocked[dunMapIdx(px[i]+1,pz[i]+1)]=1; }
     }
-    // Scale di uscita e portale di ritorno.
-    for(int i=0;i<7;i++) dunBox(10,1+i,48+i,16,1+i,48+i,STONE_WORN);
-    for(int y=2;y<=11;y++)for(int x=10;x<=16;x++)
-        dunSet(x,y,47,(x>=12&&x<=14&&y>=4&&y<=9)?(kind==1?MUSHROOM_GLOW:(kind==2?WINDOW_AMBER:PORTAL_CORE)):ROCK_DARK);
-    dunLight(13,8,49,Color{176,112,255,255},5.0f,1.25f,LIGHT_PORTAL);
-    // Lava con ponte di legno; acqua nella cisterna con passerella pietra.
-    for(int z=15;z<=27;z++)for(int x=52;x<=70;x++){
-        if(hypotf((x-61)/10.0f,(z-21)/7.0f)<1.0f){ dunSet(x,0,z,(kind==1||kind==3)?WATER_DEEP:LAVA); gDunBlocked[dunMapIdx(x,z)]=1; }
+    // Pozza/fontana nella stanza dedicata, con ponte/passerella centrale.
+    { auto&r=gDunRooms[poolRoom]; auto c=center(poolRoom);
+      int rx=std::max(4,r.w/3), rz=std::max(3,r.d/3);
+      for(int z=c.second-rz;z<=c.second+rz;z++)for(int x=c.first-rx;x<=c.first+rx;x++){
+          float e=((float)(x-c.first)/rx)*((float)(x-c.first)/rx)+((float)(z-c.second)/rz)*((float)(z-c.second)/rz);
+          if(e<1.0f&&gDunCarved[dunMapIdx(x,z)]&&clearOf(x,z,3)){
+              dunSet(x,0,z,(kind==1||kind==3)?WATER_DEEP:LAVA); gDunBlocked[dunMapIdx(x,z)]=1; }
+      }
+      bool horiz=r.w>=r.d;
+      if(horiz) for(int x=c.first-rx-2;x<=c.first+rx+2;x++)for(int z=c.second-2;z<=c.second+2;z++){
+          dunSet(x,1,z,kind==3?((x%3==0)?BRASS:STONE_WORN):((x%3==0)?WOOD_DARK:WOOD));
+          gDunBlocked[dunMapIdx(x,z)]=0; }
+      else for(int z=c.second-rz-2;z<=c.second+rz+2;z++)for(int x=c.first-2;x<=c.first+2;x++){
+          dunSet(x,1,z,kind==3?((z%3==0)?BRASS:STONE_WORN):((z%3==0)?WOOD_DARK:WOOD));
+          gDunBlocked[dunMapIdx(x,z)]=0; }
+      dunLight(c.first,5,c.second,kind==1?Color{96,230,196,255}:(kind==3?Color{170,220,255,255}:Color{255,116,48,255}),
+               6.0f,1.35f,kind==0||kind==2?LIGHT_LAVA:LIGHT_CRYSTAL_CYAN);
     }
-    for(int z=19;z<=23;z++)for(int x=50;x<=72;x++){ dunSet(x,1,z,kind==3?((x%3==0)?BRASS:STONE_LIGHT):((x%3==0)?WOOD_DARK:WOOD));
-        gDunBlocked[dunMapIdx(x,z)]=0; }
-    dunLight(61,5,21,kind==1?Color{96,230,196,255}:(kind==3?Color{170,220,255,255}:Color{255,116,48,255}),6.0f,1.35f,kind==0||kind==2?LIGHT_LAVA:LIGHT_CRYSTAL_CYAN);
-    for(int z=16;z<=28;z++)for(int x=88;x<=102;x++){
-        if(hypotf((x-95)/8.0f,(z-22)/7.0f)<1.0f){ dunSet(x,0,z,WATER_DEEP); gDunBlocked[dunMapIdx(x,z)]=1; }
+    // Altare nella stanza piu' lontana.
+    { auto c=center(altarRoom);
+      dunBox(c.first-5,1,c.second-3,c.first+5,2,c.second+3,STONE_BRICK);
+      dunBox(c.first-3,3,c.second-1,c.first+3,3,c.second+1,kind==3?STONE_WORN:STONE_LIGHT);
+      for(int dz=-3;dz<=3;dz++)for(int dx=-5;dx<=5;dx++) gDunBlocked[dunMapIdx(c.first+dx,c.second+dz)]=1;
+      dunCrystal(c.first,c.second,true,8);
+      dunLight(c.first,11,c.second,Color{255,226,160,255},7.0f,1.2f,LIGHT_WINDOW);
     }
-    for(int x=86;x<=104;x++)for(int z=21;z<=23;z++){ dunSet(x,1,z,kind==1?WOOD:(kind==2?SNOW:STONE_LIGHT)); gDunBlocked[dunMapIdx(x,z)]=0; }
-    dunLight(95,6,22,Color{92,190,255,255},4.5f,0.9f,LIGHT_CRYSTAL_CYAN);
-    // Porta tesoro chiusa ma apribile con F.
-    for(int z=gDunDoorZ-2;z<=gDunDoorZ+2;z++){
-        dunBox(gDunDoorX,1,z,gDunDoorX,8,z,(z==gDunDoorZ)?IRON:WOOD_DARK);
-        gDunBlocked[dunMapIdx(gDunDoorX,z)]=1;
+    // Torciere: angoli stanza + meta' dei corridoi lunghi.
+    for(int i=0;i<nR;i++){ auto&r=gDunRooms[i];
+        const int tx[2]={r.x+3,r.x+r.w-4}; const int tz[2]={r.z+3,r.z+r.d-4};
+        for(int k=0;k<2;k++){ int x=tx[k],z=tz[(i+k)%2];
+            if(freeCell(x,z)&&clearOf(x,z,5)) dunTorch(x,z); }
     }
-    dunBox(gDunDoorX,9,gDunDoorZ-3,gDunDoorX,10,gDunDoorZ+3,STONE_LIGHT);
-    // Altare, cristalli, torciere, loot.
-    dunBox(56,1,60,66,2,66,STONE_BRICK); dunBox(58,3,62,64,3,64,STONE_LIGHT);
-    dunCrystal(61,63,true,8);
-    dunCrystal(15,15,true,7); dunCrystal(28,24,false,6); dunCrystal(18,27,false,5);
-    dunCrystal(90,54,true,6); dunCrystal(101,66,false,5);
-    const int torches[][2]={{12,46},{30,46},{12,66},{30,66},{12,12},{34,12},{50,12},{72,12},
-                            {88,14},{102,14},{48,54},{70,54},{88,52},{102,52},{61,38},{21,36}};
-    for(auto &t:torches) dunTorch(t[0],t[1]);
-    dunChest(27,63); dunChest(31,13); dunChest(98,13); dunChest(90,64); dunChest(97,64);
-    // Barili/casse placeholder bloccanti.
-    dunBox(48,1,68,50,3,70,WOOD); dunBox(68,1,52,70,2,54,WOOD_DARK);
-    for(int z=68;z<=70;z++)for(int x=48;x<=50;x++)gDunBlocked[dunMapIdx(x,z)]=1;
+    for(auto&e:gDunEdges){ auto path=corridorPath(e.a,e.b,e.horizFirst);
+        if(path.size()>26){ auto mid=path[path.size()/2];
+            int x=mid.first+e.width/2, z=mid.second;
+            if(freeCell(x,z)) dunTorch(x,z); } }
+    // Cristalli sparsi nelle stanze non speciali.
+    for(int i=0;i<nR;i++){ if(gDunRooms[i].role==1||gDunRooms[i].role==3) continue;
+        auto&r=gDunRooms[i]; int x=r.x+4+(int)(hash3D(i,3,1,seed)*(float)std::max(1,r.w-8));
+        int z=r.z+4+(int)(hash3D(i,4,1,seed)*(float)std::max(1,r.d-8));
+        if(freeCell(x,z)&&clearOf(x,z,6)) dunCrystal(x,z,i%2==0,5+(i%3)); }
+    // Loot: dead-end, tesoro (2 casse) e qualche stanza laterale.
+    auto placeChestIn=[&](int ri){
+        auto&r=gDunRooms[ri];
+        std::vector<std::pair<int,int>> cand={
+            {r.x+2,r.z+2},{r.x+r.w-6,r.z+2},{r.x+2,r.z+r.d-5},
+            {r.x+r.w-6,r.z+r.d-5},{r.x+r.w/2-2,r.z+2},{r.x+r.w/2-2,r.z+r.d-5}};
+        for(int z=r.z+2;z<r.z+r.d-4;z+=3)for(int x=r.x+2;x<r.x+r.w-5;x+=3) cand.push_back({x,z});
+        for(auto&cd:cand){ bool ok=true;
+            for(int dz=0;dz<=3&&ok;dz++)for(int dx=0;dx<=3;dx++)
+                if(!freeCell(cd.first+dx,cd.second+dz)||!clearOf(cd.first+dx,cd.second+dz,3)) ok=false;
+            if(ok){ dunChest(cd.first,cd.second); return true; } }
+        return false;
+    };
+    for(int i=0;i<nR;i++) if(gDunRooms[i].role==5) placeChestIn(i);
+    placeChestIn(treasureRoom); placeChestIn(treasureRoom);
+    for(int i=0;i<nR&&(int)gDunLoot.size()<7;i++)
+        if(gDunRooms[i].role==0&&hash3D(i,8,2,seed)<0.55f) placeChestIn(i);
+    for(int pass=0;pass<3&&(int)gDunLoot.size()<6;pass++)
+        for(int i=0;i<nR&&(int)gDunLoot.size()<6;i++)
+            if(i!=spawnRoom) placeChestIn(i);
+    // Barili/casse bloccanti agli angoli.
+    for(int i=0;i<nR;i+=3){ auto&r=gDunRooms[i]; int x=r.x+r.w-5,z=r.z+2;
+        if(freeCell(x,z)&&clearOf(x,z,6)){ dunBox(x,1,z,x+2,3,z+2,WOOD);
+            for(int dz=0;dz<=2;dz++)for(int dx=0;dx<=2;dx++) gDunBlocked[dunMapIdx(x+dx,z+dz)]=1; } }
 
-    // Ambientazione bioma: dettagli voxel, luci soffuse, niente sprite.
+    // ---- Ambientazione bioma, relativa alle stanze generate ----
     if (kind==1) {
-        const int trees[][2]={{14,14},{31,14},{14,62},{31,62},{50,56},{70,68},{90,16},{100,56}};
-        for(auto&t:trees){ dunBox(t[0],1,t[1],t[0]+1,10,t[1]+1,BARK);
-            for(int y=8;y<=13;y++){int r=y>11?3:4;
-              for(int dz=-r;dz<=r;dz++)for(int dx=-r;dx<=r;dx++)
-                if(dx*dx+dz*dz<=r*r && hash3D(t[0]+dx,y,t[1]+dz,seed)>0.16f)
-                  dunSet(t[0]+dx,y,t[1]+dz,(dx+dz+y)%3?LEAVES:LEAVES_LIGHT);}
-            gDunBlocked[dunMapIdx(t[0],t[1])]=1; }
-        const int shrooms[][2]={{18,24},{25,18},{52,14},{68,28},{88,62},{58,70}};
-        for(auto&m:shrooms){dunBox(m[0],1,m[1],m[0],3,m[1],PLASTER);
-            dunBox(m[0]-1,4,m[1]-1,m[0]+1,5,m[1]+1,MUSHROOM_GLOW);
-            gDunBlocked[dunMapIdx(m[0],m[1])]=1;
-            dunLight(m[0],6,m[1],Color{110,240,205,255},4.2f,1.0f,LIGHT_CRYSTAL_CYAN);}
-        for(int i=0;i<90;i++){int x=10+(int)(hash3D(i,1,7,seed)*96),z=10+(int)(hash3D(i,2,7,seed)*76);
-            if(gDunCarved[dunMapIdx(x,z)]&&!gDunBlocked[dunMapIdx(x,z)]&&dunGet(x,1,z)==AIR)
-                dunSet(x,1,z,i%5==0?FLOWER_PINK:(i%3==0?FLOWER_YELLOW:GRASS_TUFT));}
-        dunLight(61,10,63,Color{255,214,130,255},6.5f,1.15f,LIGHT_WINDOW);
+        for(int i=0;i<nR;i++){ auto&r=gDunRooms[i]; if(i==spawnRoom) continue;
+            int tx=r.x+4, tz=r.z+4;
+            if(clearOf(tx,tz,8)&&freeCell(tx,tz)){
+                dunBox(tx,1,tz,tx+1,10,tz+1,BARK);
+                for(int y=8;y<=13;y++){int rad=y>11?3:4;
+                  for(int dz=-rad;dz<=rad;dz++)for(int dx=-rad;dx<=rad;dx++)
+                    if(dx*dx+dz*dz<=rad*rad && hash3D(tx+dx,y,tz+dz,seed)>0.16f)
+                      dunSet(tx+dx,y,tz+dz,(dx+dz+y)%3?LEAVES:LEAVES_LIGHT);}
+                gDunBlocked[dunMapIdx(tx,tz)]=1; }
+            int mx=r.x+r.w-5, mz=r.z+r.d-5;
+            if(clearOf(mx,mz,6)&&freeCell(mx,mz)){
+                dunBox(mx,1,mz,mx,3,mz,PLASTER);
+                dunBox(mx-1,4,mz-1,mx+1,5,mz+1,MUSHROOM_GLOW);
+                gDunBlocked[dunMapIdx(mx,mz)]=1;
+                dunLight(mx,6,mz,Color{110,240,205,255},4.2f,1.0f,LIGHT_CRYSTAL_CYAN); }
+        }
+        for(int i=0;i<320;i++){int x=4+(int)(hash3D(i,1,7,seed)*(DUN_X-8)),z=4+(int)(hash3D(i,2,7,seed)*(DUN_Z-8));
+            if(freeCell(x,z)) dunSet(x,1,z,i%5==0?FLOWER_PINK:(i%3==0?FLOWER_YELLOW:GRASS_TUFT));}
     } else if (kind==2) {
-        const int spikes[][2]={{14,14},{31,14},{14,62},{31,62},{50,56},{70,68},{90,16},{100,56}};
-        for(auto&t:spikes){for(int y=1;y<=12;y++){int r=y>8?0:(y>4?1:2);
-            for(int dz=-r;dz<=r;dz++)for(int dx=-r;dx<=r;dx++)
-              if(abs(dx)+abs(dz)<=r) dunSet(t[0]+dx,y,t[1]+dz,y>9?SNOW:(y%4==0?ORE:ROCK));}
-            gDunBlocked[dunMapIdx(t[0],t[1])]=1;}
-        for(int x=48;x<=72;x+=8){dunBox(x,1,12,x,9,12,WOOD_DARK);dunBox(x,9,12,x+5,10,12,WOOD);}
-        const int braziers[][2]={{18,52},{28,52},{54,62},{68,62},{92,54},{100,54}};
-        for(auto&b:braziers){dunBox(b[0]-1,1,b[1]-1,b[0]+1,2,b[1]+1,IRON);
-            dunSet(b[0],3,b[1],EMBER);dunSet(b[0],4,b[1],LANTERN);
-            gDunBlocked[dunMapIdx(b[0],b[1])]=1;
-            dunLight(b[0],5,b[1],Color{255,166,76,255},4.8f,1.2f,LIGHT_LANTERN);}
-        for(int i=0;i<70;i++){int x=10+(int)(hash3D(i,3,9,seed)*96),z=10+(int)(hash3D(i,4,9,seed)*76);
-            if(gDunCarved[dunMapIdx(x,z)]&&!gDunBlocked[dunMapIdx(x,z)]&&dunGet(x,1,z)==AIR)
-                dunSet(x,1,z,i%4==0?ORE:(i%3==0?SNOW:ROCK));}
+        for(int i=0;i<nR;i++){ auto&r=gDunRooms[i]; if(i==spawnRoom) continue;
+            int tx=r.x+4, tz=r.z+4;
+            if(clearOf(tx,tz,7)&&freeCell(tx,tz)){
+                for(int y=1;y<=12;y++){int rad=y>8?0:(y>4?1:2);
+                    for(int dz=-rad;dz<=rad;dz++)for(int dx=-rad;dx<=rad;dx++)
+                      if(abs(dx)+abs(dz)<=rad) dunSet(tx+dx,y,tz+dz,y>9?SNOW:(y%4==0?ORE:ROCK));}
+                gDunBlocked[dunMapIdx(tx,tz)]=1; }
+            int bx=r.x+r.w-5, bz=r.z+r.d-5;
+            if(clearOf(bx,bz,6)&&freeCell(bx,bz)){
+                dunBox(bx-1,1,bz-1,bx+1,2,bz+1,IRON);
+                dunSet(bx,3,bz,EMBER);dunSet(bx,4,bz,LANTERN);
+                gDunBlocked[dunMapIdx(bx,bz)]=1;
+                dunLight(bx,5,bz,Color{255,166,76,255},4.8f,1.2f,LIGHT_LANTERN); }
+            if(r.w>=20) for(int x=r.x+4;x<r.x+r.w-6;x+=8){
+                dunBox(x,1,r.z+1,x,9,r.z+1,WOOD_DARK);dunBox(x,9,r.z+1,x+5,10,r.z+1,WOOD); }
+        }
+        for(int i=0;i<260;i++){int x=4+(int)(hash3D(i,3,9,seed)*(DUN_X-8)),z=4+(int)(hash3D(i,4,9,seed)*(DUN_Z-8));
+            if(freeCell(x,z)) dunSet(x,1,z,i%4==0?ORE:(i%3==0?SNOW:ROCK));}
     } else if (kind==3) {
-        // ---- Castello nel void (reference Sky Citadel) ----
-        // Isole di pietra sospese tra nuvole viola: ponte lungo con
-        // stendardi animati, torri tetti blu/cuspidi oro, piazza con
-        // fontana cristallo ciano, statue guardiane, portale viola della
-        // Grand Hall, alberi rosa/verdi con foglie al vento, cascate che
-        // cadono nel void e nuvole voxel semitrasparenti.
+        // Castello nel void cupo: torri blu/oro, stendardi animati lenti,
+        // piazza cristallo, Grand Hall con statue, cascate, nuvole a lastre.
         auto banner=[&](int x,int z,int topY,int len,bool alongZ){
-            // Stendardo voxel appeso: asta oro, telo viola animato (shader
-            // texcoord), bordo e punta oro. alongZ: telo nel piano YZ.
             for(int i=-2;i<=2;i++) dunSet(alongZ?x:x+i,topY+1,alongZ?z+i:z,BRASS);
             for(int y=topY;y>topY-len;y--){
-                int taper=(y==topY-len+1)?0:1; // telo stretto, punta singola
+                int taper=(y==topY-len+1)?0:1;
                 for(int i=-taper;i<=taper;i++){
                     uint8_t m=(abs(i)==1||y==topY)?BANNER_GOLD:BANNER_PURPLE;
                     dunSet(alongZ?x:x+i,y,alongZ?z+i:z,m);
@@ -5986,156 +6314,226 @@ static void generateDungeon(uint32_t seed, int kind=0){
         auto voidTree=[&](int x,int z,bool pink){
             dunBox(x,1,z,x+1,7,z+1,BARK);
             gDunBlocked[dunMapIdx(x,z)]=1;
-            for(int y=6;y<=11;y++){int r=(y>9)?3:4;
-                for(int dz=-r;dz<=r;dz++)for(int dx=-r;dx<=r;dx++){
-                    if(dx*dx+dz*dz>r*r)continue;
+            for(int y=6;y<=11;y++){int rad=(y>9)?3:4;
+                for(int dz=-rad;dz<=rad;dz++)for(int dx=-rad;dx<=rad;dx++){
+                    if(dx*dx+dz*dz>rad*rad)continue;
                     if(hash3D(x+dx,y,z+dz,seed+991u)<0.14f)continue;
-                    uint8_t m=pink?((dx+dz+y)%3?LEAVES_VOID_PINK:LEAVES_PINK_LIGHT)
-                                  :((dx+dz+y)%3?LEAVES_VOID:LEAVES_LIGHT);
+                    uint8_t m=pink?((dx+dz+y)%3?LEAVES_VOID_PINK:LEAVES_PINK_DARK)
+                                  :((dx+dz+y)%3?LEAVES_VOID:LEAVES_DARK);
                     dunSet(x+dx,y,z+dz,m);
                 }}
         };
         auto statue=[&](int x,int z){
-            dunBox(x-1,1,z-1,x+1,2,z+1,STONE_BRICK);          // basamento
-            dunBox(x-1,3,z,x+1,6,z,STONE_LIGHT);              // gambe/tunica
-            dunBox(x-1,7,z,x+1,10,z,STONE_WORN);              // torso
-            dunSet(x,11,z,STONE_LIGHT);                       // testa
-            dunBox(x-1,12,z,x+1,12,z,BRASS);                  // elmo/corona
-            dunBox(x-2,6,z,x-2,10,z,STONE_WORN);              // braccio scudo
-            dunBox(x+2,4,z,x+2,12,z,IRON);                    // lancia
+            dunBox(x-1,1,z-1,x+1,2,z+1,STONE_BRICK);
+            dunBox(x-1,3,z,x+1,6,z,STONE_WORN);
+            dunBox(x-1,7,z,x+1,10,z,ROCK_DARK);
+            dunSet(x,11,z,STONE_WORN);
+            dunBox(x-1,12,z,x+1,12,z,BRASS);
+            dunBox(x-2,6,z,x-2,10,z,ROCK_DARK);
+            dunBox(x+2,4,z,x+2,12,z,IRON);
             dunSet(x+2,13,z,BRASS);
-            dunSet(x,9,z-1,CRYSTAL_CYAN);                     // gemma petto
-            for(int dz=-1;dz<=1;dz++)for(int dx=-1;dx<=1;dx++)
+            dunSet(x,9,z-1,CRYSTAL_CYAN);
+            for(int dz=-1;dz<=1;dz++)for(int dx=-2;dx<=2;dx++)
                 gDunBlocked[dunMapIdx(x+dx,z+dz)]=1;
         };
         auto waterfall=[&](int x,int z,int topY,int width,bool alongZ){
-            // Colonna voxel animata in shader (striature che scorrono),
-            // schiuma alla base tra le nuvole.
             for(int y=0;y<=topY;y++)for(int i=0;i<width;i++){
-                if(hash3D(x+i,y,z,seed+733u)<0.10f)continue; // frange irregolari
+                if(hash3D(x+i,y,z,seed+733u)<0.10f)continue;
                 dunSet(alongZ?x:x+i,y,alongZ?z+i:z,WATERFALL);
             }
             for(int i=-1;i<=width;i++)
                 dunSet(alongZ?x-1:x+i,0,alongZ?z+i:z+1,WATER_FOAM);
             dunLight(x,topY/2,z,Color{120,210,255,255},4.4f,0.8f,LIGHT_CRYSTAL_CYAN);
         };
-
-        // Torri: fusto pietra, finestre ambra, tetto blu a gradoni, cuspide oro.
-        const int towers[][2]={{12,12},{32,12},{12,64},{32,64},{50,54},{70,70},{90,14},{100,64}};
-        for(auto&t:towers){
-            dunBox(t[0]-2,1,t[1]-2,t[0]+2,12,t[1]+2,STONE_BRICK);
-            dunBox(t[0]-2,1,t[1]-2,t[0]+2,3,t[1]+2,STONE_WORN);
-            dunBox(t[0]-3,12,t[1]-3,t[0]+3,13,t[1]+3,STONE_LIGHT); // merli/base tetto
-            for(int i=-3;i<=3;i+=2){dunSet(t[0]+i,14,t[1]-3,STONE_LIGHT);dunSet(t[0]+i,14,t[1]+3,STONE_LIGHT);}
-            dunBox(t[0]-2,14,t[1]-2,t[0]+2,15,t[1]+2,CLOTH_BLUE);
-            dunBox(t[0]-1,16,t[1]-1,t[0]+1,17,t[1]+1,CLOTH_BLUE);
-            dunSet(t[0],18,t[1],CLOTH_BLUE); dunSet(t[0],19,t[1],BRASS); dunSet(t[0],20,t[1],BRASS);
-            dunSet(t[0],8,t[1]-3,WINDOW_AMBER); dunSet(t[0],5,t[1]-3,WINDOW_CORE);
-            dunSet(t[0]-3,7,t[1],WINDOW_AMBER);
-            banner(t[0],t[1]-3,11,6,false);
-            gDunBlocked[dunMapIdx(t[0],t[1])]=1;
-            dunLight(t[0],9,t[1]-4,Color{255,205,120,255},4.8f,1.1f,LIGHT_WINDOW);
+        // Torri agli angoli di alcune stanze.
+        for(int i=0;i<nR;i++){ auto&r=gDunRooms[i];
+            if(i==poolRoom||r.w<15||r.d<13) continue;
+            int tx=(i%2==0)?r.x+4:r.x+r.w-5;
+            int tz=(i%3==0)?r.z+r.d-5:r.z+4;
+            if(!clearOf(tx,tz,9)||!freeCell(tx,tz)) continue;
+            dunBox(tx-2,1,tz-2,tx+2,12,tz+2,STONE_BRICK);
+            dunBox(tx-2,1,tz-2,tx+2,3,tz+2,STONE_WORN);
+            dunBox(tx-3,12,tz-3,tx+3,13,tz+3,STONE_WORN);
+            for(int k=-3;k<=3;k+=2){dunSet(tx+k,14,tz-3,STONE_WORN);dunSet(tx+k,14,tz+3,STONE_WORN);}
+            dunBox(tx-2,14,tz-2,tx+2,15,tz+2,CLOTH_BLUE);
+            dunBox(tx-1,16,tz-1,tx+1,17,tz+1,CLOTH_BLUE);
+            dunSet(tx,18,tz,CLOTH_BLUE); dunSet(tx,19,tz,BRASS); dunSet(tx,20,tz,BRASS);
+            dunSet(tx,8,tz-3,WINDOW_AMBER); dunSet(tx,5,tz-3,WINDOW_CORE);
+            dunSet(tx-3,7,tz,WINDOW_AMBER);
+            banner(tx,tz-3,11,6,false);
+            for(int dz=-2;dz<=2;dz++)for(int dx=-2;dx<=2;dx++) gDunBlocked[dunMapIdx(tx+dx,tz+dz)]=1;
+            dunLight(tx,9,tz-4,Color{255,205,120,255},4.8f,1.1f,LIGHT_WINDOW);
         }
-        // Muri con merli, finestre calde e stendardi sulle pareti nord.
+        // Merli, finestre e stendardi sulle pareti nord di ogni stanza.
         for(auto&r:gDunRooms){
-            for(int x=r.x+2;x<r.x+r.w-2;x+=4) dunSet(x,13,r.z+1,STONE_LIGHT);
+            for(int x=r.x+2;x<r.x+r.w-2;x+=4) dunSet(x,13,r.z+1,STONE_WORN);
             for(int x=r.x+6;x<r.x+r.w-4;x+=12) banner(x,r.z+2,11,6,false);
             for(int x=r.x+5;x<r.x+r.w-3;x+=10) dunSet(x,6,r.z+1,WINDOW_CORE);
         }
-        // Ponte Sky Citadel: Atrio -> Ponte/trono, impalcato pietra rialzato,
-        // parapetti, piloni nel void, lanterne e stendardi appesi ai lati.
-        for(int x=32;x<=46;x++)for(int z=55;z<=61;z++){
-            dunSet(x,1,z,((x+z)%5==0)?STONE_WORN:STONE_LIGHT);
-            if(z==55||z==61){dunBox(x,2,z,x,3,z,STONE_BRICK);
-                if(x%4==0)dunSet(x,4,z,STONE_LIGHT);}
+        // Ponte sul corridoio piu' lungo: parapetti, lanterne, stendardi.
+        { auto&e=gDunEdges[longestEdge]; auto path=corridorPath(e.a,e.b,e.horizFirst);
+          for(size_t i=6;i+6<path.size();i+=7){
+              int x=path[i].first,z=path[i].second;
+              bool horiz = path[i].second==path[i-1].second;
+              int ox=horiz?0:3, oz=horiz?3:0;
+              if(freeCell(x+ox,z+oz)){ dunBox(x+ox,1,z+oz,x+ox,3,z+oz,STONE_BRICK);
+                  gDunBlocked[dunMapIdx(x+ox,z+oz)]=1; lanternPost(x+ox,z+oz,4); }
+              if(freeCell(x-ox,z-oz)){ dunBox(x-ox,1,z-oz,x-ox,3,z-oz,STONE_BRICK);
+                  gDunBlocked[dunMapIdx(x-ox,z-oz)]=1; banner(x-ox,z-oz,3,3,!horiz); }
+          } }
+        // Piazza cristallo nella stanza pozza: fontana al posto dell'acqua.
+        { auto c=center(poolRoom);
+          for(int dz=-7;dz<=7;dz++)for(int dx=-7;dx<=7;dx++){
+              int dd=dx*dx+dz*dz;
+              if(dd<=49&&dd>=30&&gDunCarved[dunMapIdx(c.first+dx,c.second+dz)])
+                  dunSet(c.first+dx,1,c.second+dz,BRASS);
+          }
+          dunCrystal(c.first,c.second,false,11);
         }
-        for(int x=34;x<=44;x+=5)for(int z=55;z<=61;z+=6){
-            dunBox(x-1,-0,z-1,x+1,0,z+1,ROCK_DARK); // pilone/base nel void
+        // Grand Hall: portale viola sulla parete nord della stanza altare.
+        { auto&r=gDunRooms[altarRoom]; int cx=r.x+r.w/2;
+          for(int y=2;y<=15;y++)for(int x=cx-5;x<=cx+5;x++){
+              bool core=(x>=cx-2&&x<=cx+2&&y>=4&&y<=13);
+              bool arch=(y>=14&&abs(x-cx)>(15-y)*2);
+              if(arch)continue;
+              dunSet(x,y,r.z+1,core?PORTAL_CORE:((x==cx-5||x==cx+5||y==15)?BRASS:STONE_BRICK));
+          }
+          if(r.w>=21&&clearOf(cx-8,r.z+6,6)) statue(cx-8,r.z+6);
+          if(r.w>=21&&clearOf(cx+8,r.z+6,6)) statue(cx+8,r.z+6);
+          banner(cx-7,r.z+2,12,7,false); banner(cx+7,r.z+2,12,7,false);
+          dunLight(cx,10,r.z+4,Color{190,120,255,255},6.5f,1.35f,LIGHT_PORTAL);
         }
-        for(int x=34;x<=44;x+=5){banner(x,54,3,3,false);banner(x,62,3,3,false);
-            lanternPost(x,55,4);lanternPost(x,61,4);}
-        // Piazza cristallo: cerchio pietra, fontana e cristallo ciano alto.
-        for(int dz=-8;dz<=8;dz++)for(int dx=-8;dx<=8;dx++){
-            int d=dx*dx+dz*dz;
-            if(d<=64&&d>=42)dunSet(61+dx,1,21+dz,BRASS);
-            else if(d<42)dunSet(61+dx,1,21+dz,STONE_LIGHT);
+        // Alberi nelle corti.
+        for(int i=0;i<nR;i++){ auto&r=gDunRooms[i]; if(i==poolRoom) continue;
+            int tx=r.x+r.w-6, tz=r.z+5;
+            if(clearOf(tx,tz,8)&&freeCell(tx,tz)) voidTree(tx,tz,i%2==0); }
+        for(int i=0;i<300;i++){int x=4+(int)(hash3D(i,8,3,seed)*(DUN_X-8)),z=4+(int)(hash3D(i,9,3,seed)*(DUN_Z-8));
+            if(freeCell(x,z)) dunSet(x,1,z,i%6==0?FLOWER_PINK:(i%4==0?FLOWER_PURPLE:GRASS_TUFT));}
+        // Cascate dai bordi esterni delle stanze estreme.
+        { int north=0,south=0,east=0,west=0;
+          for(int i=0;i<nR;i++){ if(gDunRooms[i].z<gDunRooms[north].z)north=i;
+              if(gDunRooms[i].z+gDunRooms[i].d>gDunRooms[south].z+gDunRooms[south].d)south=i;
+              if(gDunRooms[i].x+gDunRooms[i].w>gDunRooms[east].x+gDunRooms[east].w)east=i;
+              if(gDunRooms[i].x<gDunRooms[west].x)west=i; }
+          auto cn=center(north); waterfall(cn.first-2,gDunRooms[north].z-3,10,4,false);
+          auto cs=center(south); waterfall(cs.first-2,gDunRooms[south].z+gDunRooms[south].d+2,9,5,false);
+          auto ce=center(east);  waterfall(gDunRooms[east].x+gDunRooms[east].w+2,ce.second-2,11,4,true);
+          auto cw=center(west);  waterfall(gDunRooms[west].x-3,cw.second-2,9,4,true);
         }
-        dunBox(57,2,17,65,3,25,STONE_BRICK);
-        dunBox(58,4,18,64,4,24,WATER_DEEP);
-        dunCrystal(61,21,false,11);
-        // Causeway attraverso la fontana: percorso resta libero e leggibile.
-        for(int x=56;x<=66;x++)for(int z=20;z<=22;z++){
-            if(x==61&&z==21)continue;
-            dunBox(x,2,z,x,4,z,AIR); dunSet(x,1,z,STONE_LIGHT);
-            gDunBlocked[dunMapIdx(x,z)]=0;
-        }
-        for(int z=17;z<=25;z++)for(int x=57;x<=65;x++)
-            if(z<20||z>22)gDunBlocked[dunMapIdx(x,z)]=1;
-        voidTree(50,12,true); voidTree(72,30,false); voidTree(52,30,false);
-        // Grand Hall: portale viola alto tra statue guardiane, scale e stendardi.
-        for(int y=2;y<=15;y++)for(int x=90;x<=100;x++){
-            bool core=(x>=93&&x<=97&&y>=4&&y<=13);
-            bool arch=(y>=14&&abs(x-95)>(15-y)*2);
-            if(arch)continue;
-            dunSet(x,y,11,core?PORTAL_CORE:((x==90||x==100||y==15)?BRASS:STONE_BRICK));
-        }
-        statue(87,16); statue(103,16);
-        banner(88,12,12,7,false); banner(102,12,12,7,false);
-        dunLight(95,10,14,Color{190,120,255,255},6.5f,1.35f,LIGHT_PORTAL);
-        // Alberi e piantagioni nelle corti.
-        voidTree(14,50,true); voidTree(29,64,false); voidTree(52,68,true);
-        voidTree(68,56,false); voidTree(88,56,true); voidTree(102,68,false);
-        for(int i=0;i<110;i++){int x=10+(int)(hash3D(i,8,3,seed)*96),z=10+(int)(hash3D(i,9,3,seed)*76);
-            if(gDunCarved[dunMapIdx(x,z)]&&!gDunBlocked[dunMapIdx(x,z)]&&dunGet(x,1,z)==AIR)
-                dunSet(x,1,z,i%6==0?FLOWER_PINK:(i%4==0?FLOWER_PURPLE:GRASS_TUFT));}
-        // Cascate dai bordi delle isole nel void.
-        waterfall(36,5,10,4,false); waterfall(76,35,9,4,true);
-        waterfall(106,28,11,4,true); waterfall(40,73,9,5,false);
-        waterfall(78,73,10,4,false);
-        // Nuvole voxel semitrasparenti attorno/sotto i bordi + rocce fluttuanti.
-        for(int z=0;z<DUN_Z;z+=2)for(int x=0;x<DUN_X;x+=2){
-            if(gDunCarved[dunMapIdx(x,z)]) continue;
-            bool near=false;
-            for(int dz=-6;dz<=6&&!near;dz++)for(int dx=-6;dx<=6;dx++){
-                int nx=x+dx,nz=z+dz;
-                if(nx>=0&&nx<DUN_X&&nz>=0&&nz<DUN_Z&&gDunCarved[dunMapIdx(nx,nz)]) near=true;
+        // Nuvole corpose a lastre squadrate, solo perimetro dell'isola.
+        int bbX0=DUN_X,bbX1=0,bbZ0=DUN_Z,bbZ1=0;
+        for(int z=0;z<DUN_Z;z++)for(int x=0;x<DUN_X;x++) if(gDunCarved[dunMapIdx(x,z)]){
+            bbX0=std::min(bbX0,x);bbX1=std::max(bbX1,x);bbZ0=std::min(bbZ0,z);bbZ1=std::max(bbZ1,z); }
+        for(int z=0;z<DUN_Z;z+=4)for(int x=0;x<DUN_X;x+=4){
+            float hh=hash3D(x/4,5,z/4,seed+555u);
+            float h2=hash3D(x/4,6,z/4,seed+556u);
+            int w=(h2>0.45f)?8:6;
+            int d=(h2<0.35f||h2>0.82f)?6:4;
+            bool overlaps=false, near=false, blocked=false;
+            for(int zz=z-4;zz<z+d+4;zz++)for(int xx=x-4;xx<x+w+4;xx++){
+                if(xx<0||xx>=DUN_X||zz<0||zz>=DUN_Z) continue;
+                if(gDunCarved[dunMapIdx(xx,zz)]){
+                    near=true;
+                    if(xx>=x&&xx<x+w&&zz>=z&&zz<z+d) overlaps=true;
+                }
             }
-            float hh=hash3D(x/2,5,z/2,seed+555u);
-            if(near&&hh>0.36f){
-                dunBox(x,0,z,x+3,1,z+3,CLOUD_SOFT);
-                if(hh>0.74f)dunBox(x+1,2,z+1,x+2,2,z+2,CLOUD_SOFT);
-                if(hh>0.86f)dunSet(x+1,3,z+1,CLOUD_SOFT);
+            for(int zz=z;zz<z+d&&!blocked;zz++)for(int xx=x;xx<x+w;xx++)
+                for(int y=0;y<=3;y++){
+                    uint8_t id=dunGet(xx,y,zz);
+                    if(id==WATERFALL||id==WATER_FOAM) blocked=true;
+                }
+            if(overlaps||blocked) continue;
+            int ccx=x+w/2, ccz=z+d/2;
+            if(near&&ccx>=bbX0&&ccx<=bbX1&&ccz>=bbZ0&&ccz<=bbZ1) continue;
+            bool near2=false;
+            for(int zz=z-2;zz<z+d+2&&!near2;zz++)for(int xx=x-2;xx<x+w+2;xx++)
+                if(xx>=0&&xx<DUN_X&&zz>=0&&zz<DUN_Z&&gDunCarved[dunMapIdx(xx,zz)]) near2=true;
+            if(near&&near2&&hh>0.20f){
+                dunBox(x,0,z,x+w-1,1,z+d-1,CLOUD_SOFT);
+                if(hh>0.48f) dunBox(x+1,2,z+1,x+w-2,2,z+d-2,CLOUD_SOFT);
+                if(hh>0.78f) dunBox(x+2,3,z+1,x+w-3,3,z+d-2,CLOUD_SOFT);
+                if(h2>0.62f) dunBox(x+w,0,z+1,x+w+1,1,z+d-2,CLOUD_SOFT);
             } else if(!near&&hh>0.985f){
-                dunBox(x,1,z,x+2,2,z+2,ROCK_DARK);       // roccia fluttuante
-                dunBox(x,3,z,x+2,3,z+2,CLOUD_SOFT);
+                dunBox(x+1,1,z+1,x+w-2,2,z+d-2,ROCK_DARK);
+                dunBox(x,3,z,x+w-1,4,z+d-1,CLOUD_SOFT);
             }
         }
-        // Sotto-isola rocciosa sfumata nelle nuvole (bordi stanze).
-        for(int z=2;z<DUN_Z-2;z++)for(int x=2;x<DUN_X-2;x++){
-            if(gDunCarved[dunMapIdx(x,z)]||dunGet(x,0,z)!=AIR)continue;
-            bool near=false;
-            for(int dz=-3;dz<=3&&!near;dz++)for(int dx=-3;dx<=3;dx++){
-                int nx=x+dx,nz=z+dz;
-                if(nx>=0&&nx<DUN_X&&nz>=0&&nz<DUN_Z&&gDunCarved[dunMapIdx(nx,nz)])near=true;
-            }
-            if(near&&hash3D(x,4,z,seed)>0.45f)dunSet(x,0,z,ROCK_DARK);
-        }
-        dunLight(61,12,63,Color{255,226,160,255},7.0f,1.2f,LIGHT_WINDOW);
     }
-    // BFS validazione: spawn deve raggiungere altare, cisterna e porta tesoro.
-    std::vector<uint8_t> vis((size_t)DUN_X*DUN_Z,0); std::vector<int> q;
-    int sx=(int)gDunSpawn.x,sz=(int)gDunSpawn.y; vis[dunMapIdx(sx,sz)]=1;q.push_back(sx*DUN_Z+sz);
-    size_t head=0; const int dxs[4]={1,-1,0,0},dzs[4]={0,0,1,-1};
-    while(head<q.size()){int c=q[head++],x=c/DUN_Z,z=c%DUN_Z;
-        for(int d=0;d<4;d++){int nx=x+dxs[d],nz=z+dzs[d];
-            if(nx<1||nx>=DUN_X-1||nz<1||nz>=DUN_Z-1)continue;
-            size_t ii=dunMapIdx(nx,nz);
-            if(vis[ii]||!gDunCarved[ii]||gDunBlocked[ii])continue;
-            vis[ii]=1;q.push_back(nx*DUN_Z+nz);}}
-    printf("DUNGEON kind=%d name=%s seed=%u rooms=%d loot=%d lights=%d reachable=%d altar=%d cistern=%d door=%d\n",
-           kind,dungeonKindName(kind),seed,(int)gDunRooms.size(),(int)gDunLoot.size(),(int)gDunLights.size(),(int)q.size(),
-           vis[dunMapIdx(61,58)]?1:0,vis[dunMapIdx(95,22)]?1:0,vis[dunMapIdx(78,58)]?1:0);
+    // BFS validazione: porta chiusa = tesoro sigillato, resto raggiungibile.
+    auto bfs=[&](bool doorOpen){
+        std::vector<uint8_t> vis((size_t)DUN_X*DUN_Z,0); std::vector<int> q;
+        int sx=(int)gDunSpawn.x,sz=(int)gDunSpawn.y;
+        vis[dunMapIdx(sx,sz)]=1;q.push_back(sx*DUN_Z+sz);
+        size_t head=0; const int dxs[4]={1,-1,0,0},dzs[4]={0,0,1,-1};
+        while(head<q.size()){int c=q[head++],x=c/DUN_Z,z=c%DUN_Z;
+            for(int dd=0;dd<4;dd++){int nx=x+dxs[dd],nz=z+dzs[dd];
+                if(nx<1||nx>=DUN_X-1||nz<1||nz>=DUN_Z-1)continue;
+                size_t ii=dunMapIdx(nx,nz);
+                bool isDoor = gDunDoorHorizontal ? (nz==gDunDoorZ&&abs(nx-gDunDoorX)<=gDunDoorSpan/2)
+                                                 : (nx==gDunDoorX&&abs(nz-gDunDoorZ)<=gDunDoorSpan/2);
+                if(vis[ii]||!gDunCarved[ii]||(gDunBlocked[ii]&&!(doorOpen&&isDoor)))continue;
+                vis[ii]=1;q.push_back(nx*DUN_Z+nz);}}
+        return vis;
+    };
+    auto visClosed=bfs(false), visOpen=bfs(true);
+    int reachClosed=0,reachOpen=0,unreachNonTreasure=0,unreachOpen=0,deadEnds=0;
+    auto&tr=gDunRooms[treasureRoom];
+    for(int z=0;z<DUN_Z;z++)for(int x=0;x<DUN_X;x++){ size_t ii=dunMapIdx(x,z);
+        if(visClosed[ii])reachClosed++;
+        if(visOpen[ii])reachOpen++;
+        bool inTreasure=x>=tr.x&&x<tr.x+tr.w&&z>=tr.z&&z<tr.z+tr.d;
+        if(gDunCarved[ii]&&!gDunBlocked[ii]&&visOpen[ii]&&!visClosed[ii]&&!inTreasure) unreachNonTreasure++;
+        if(gDunCarved[ii]&&!gDunBlocked[ii]&&!visOpen[ii]) unreachOpen++;
+    }
+    for(auto&r:gDunRooms) if(r.degree==1) deadEnds++;
+    printf("DUNGEON kind=%d name=%s seed=%u rooms=%d edges=%d loops=%d deadends=%d corridorCells=%ld loot=%d lights=%d reachable=%d reachableOpen=%d altar=%d pool=%d treasureClosed=%d treasureOpen=%d corridorStub=%d unreachableOpen=%d\n",
+           kind,dungeonKindName(kind),seed,nR,(int)gDunEdges.size(),loopsAdded,deadEnds,corridorCells,
+           (int)gDunLoot.size(),(int)gDunLights.size(),reachClosed,reachOpen,
+           [&]{auto&r=gDunRooms[altarRoom];for(int z=r.z;z<r.z+r.d;z++)for(int x=r.x;x<r.x+r.w;x++)if(visClosed[dunMapIdx(x,z)])return 1;return 0;}(),
+           [&]{auto&r=gDunRooms[poolRoom];for(int z=r.z;z<r.z+r.d;z++)for(int x=r.x;x<r.x+r.w;x++)if(visClosed[dunMapIdx(x,z)])return 1;return 0;}(),
+           visClosed[dunMapIdx((int)gDunVault.x,(int)gDunVault.y)]?1:0,
+           visOpen[dunMapIdx((int)gDunVault.x,(int)gDunVault.y)]?1:0,
+           unreachNonTreasure,unreachOpen);
+    for(int i=0;i<nR;i++){ auto&r=gDunRooms[i];
+        printf("DUNGEON_ROOM kind=%d idx=%d name=%s x=%d z=%d w=%d d=%d role=%d degree=%d depth=%d shape=%d\n",
+               kind,i,r.name,r.x,r.z,r.w,r.d,r.role,r.degree,r.depth,r.shape); }
     fflush(stdout);
+    // Export mappa layout (PPM) per verifica/demo: DUNGEON_LAYOUT_PPM=path
+    if(const char* ppmPath=getenv("DUNGEON_LAYOUT_PPM")){
+        const int S=8; FILE* f=fopen(ppmPath,"wb");
+        if(f){ fprintf(f,"P6\n%d %d\n255\n",DUN_X*S,DUN_Z*S);
+            for(int z=0;z<DUN_Z;z++)for(int sy=0;sy<S;sy++)for(int x=0;x<DUN_X;x++){
+                size_t ii=dunMapIdx(x,z); unsigned char rgb[3]={16,12,28};
+                if(gDunCarved[ii]){ rgb[0]=196;rgb[1]=188;rgb[2]=176; }
+                for(auto&r:gDunRooms) if(gDunCarved[ii]&&dunRoomCell(r,x,z)){
+                    if(r.role==1){rgb[0]=96;rgb[1]=200;rgb[2]=120;}
+                    else if(r.role==2){rgb[0]=190;rgb[1]=110;rgb[2]=255;}
+                    else if(r.role==3){rgb[0]=255;rgb[1]=196;rgb[2]=64;}
+                    else if(r.role==4){rgb[0]=92;rgb[1]=190;rgb[2]=235;}
+                    else if(r.role==5){rgb[0]=235;rgb[1]=150;rgb[2]=90;}
+                    else {rgb[0]=214;rgb[1]=206;rgb[2]=196;}
+                    if(!dunRoomCell(r,x+1,z)||!dunRoomCell(r,x-1,z)||!dunRoomCell(r,x,z+1)||!dunRoomCell(r,x,z-1)){rgb[0]=70;rgb[1]=58;rgb[2]=92;}
+                }
+                if(gDunCarved[ii]&&gDunBlocked[ii]){rgb[0]=110;rgb[1]=96;rgb[2]=110;}
+                bool isDoor=gDunDoorHorizontal?(z==gDunDoorZ&&abs(x-gDunDoorX)<=gDunDoorSpan/2):(x==gDunDoorX&&abs(z-gDunDoorZ)<=gDunDoorSpan/2);
+                if(isDoor){rgb[0]=235;rgb[1]=60;rgb[2]=50;}
+                for(auto&l:gDunLoot) if(x==l.x&&z==l.z){rgb[0]=255;rgb[1]=220;rgb[2]=40;}
+                if(x==(int)gDunSpawn.x&&z==(int)gDunSpawn.y){rgb[0]=60;rgb[1]=255;rgb[2]=120;}
+                if(x==(int)gDunExit.x&&z==(int)gDunExit.y){rgb[0]=200;rgb[1]=120;rgb[2]=255;}
+                for(int sx=0;sx<S;sx++) fwrite(rgb,1,3,f);
+            }
+            fclose(f);
+        }
+    }
+}
+static void openDungeonDoor(){
+    gDunDoorOpen = true;
+    for (int o = -gDunDoorSpan/2; o <= gDunDoorSpan/2; o++) {
+        int x = gDunDoorHorizontal ? gDunDoorX + o : gDunDoorX;
+        int z = gDunDoorHorizontal ? gDunDoorZ : gDunDoorZ + o;
+        for (int y = 1; y <= 8; y++) dunSet(x, y, z, AIR);
+        gDunBlocked[dunMapIdx(x, z)] = 0;
+    }
 }
 static bool dungeonWalkableWorld(float wx,float wz){
     int x=(int)floorf(wx/CUBE_SIZE),z=(int)floorf(wz/CUBE_SIZE);
@@ -6144,16 +6542,28 @@ static bool dungeonWalkableWorld(float wx,float wz){
 }
 static std::vector<Mesh> gDunCloudMeshes;
 static long gDunCloudVertices = 0;
+// Bounding box mesh dungeon: culling del pass lente (solo vicino al player)
+struct DunMeshBounds { float minX,minY,minZ,maxX,maxY,maxZ; };
+static std::vector<DunMeshBounds> gDunMeshBounds;
 static std::vector<Mesh> buildDungeonMeshes(){
     for (Mesh& m : gDunCloudMeshes) UnloadMesh(m);
-    gDunCloudMeshes.clear(); gDunCloudVertices = 0;
+    gDunCloudMeshes.clear(); gDunCloudVertices = 0; gDunMeshBounds.clear();
     std::vector<Mesh> out;
     // Due stream: opaco e nuvole trasparenti (disegnate per ultime).
     struct Stream { std::vector<float> v,n,tc; std::vector<unsigned char> c;
                     std::vector<unsigned short> idx; };
     Stream opaque, cloud;
-    auto flush=[&](Stream& st, std::vector<Mesh>& dst){
+    auto flush=[&](Stream& st, std::vector<Mesh>& dst, bool trackBounds=false){
         if(st.v.empty())return;
+        if(trackBounds){
+            DunMeshBounds b{1e9f,1e9f,1e9f,-1e9f,-1e9f,-1e9f};
+            for(size_t i=0;i+2<st.v.size();i+=3){
+                b.minX=std::min(b.minX,st.v[i]); b.maxX=std::max(b.maxX,st.v[i]);
+                b.minY=std::min(b.minY,st.v[i+1]); b.maxY=std::max(b.maxY,st.v[i+1]);
+                b.minZ=std::min(b.minZ,st.v[i+2]); b.maxZ=std::max(b.maxZ,st.v[i+2]);
+            }
+            gDunMeshBounds.push_back(b);
+        }
         Mesh m={0};m.vertexCount=(int)(st.v.size()/3);m.triangleCount=(int)(st.idx.size()/3);
         m.vertices=(float*)MemAlloc(st.v.size()*sizeof(float));memcpy(m.vertices,st.v.data(),st.v.size()*sizeof(float));
         m.normals=(float*)MemAlloc(st.n.size()*sizeof(float));memcpy(m.normals,st.n.data(),st.n.size()*sizeof(float));
@@ -6172,16 +6582,16 @@ static std::vector<Mesh> buildDungeonMeshes(){
         if(id==BANNER_PURPLE||id==BANNER_GOLD){anim=1.0f;
             phase=std::clamp((12.0f-(float)y)/8.0f,0.0f,1.0f);}
         else if(id==WATERFALL){anim=2.0f;phase=hash3D(x,0,z,12345u);}
-        else if(isCloud){anim=3.0f;phase=hash3D(x/3,0,z/3,6789u);}
+        else if(isCloud){anim=3.0f;phase=0.0f;} // deriva unica: lastre intere, niente strappi
         else if(id==LEAVES_VOID||id==LEAVES_VOID_PINK){anim=4.0f;phase=hash3D(x,y,z,2468u);}
         for(int f=0;f<6;f++){ const FaceDef&F=FACES[f];
             uint8_t nid=dunGet(x+F.dx,y+F.dy,z+F.dz);
             if(nid!=AIR&&nid!=WATER&&nid!=WATER_DEEP&&nid!=CLOUD_SOFT&&nid!=WATERFALL)continue;
             if(isCloud&&nid==CLOUD_SOFT)continue;
-            if((int)(st.v.size()/3)>=60000) flush(st,isCloud?gDunCloudMeshes:out);
+            if((int)(st.v.size()/3)>=60000) flush(st,isCloud?gDunCloudMeshes:out,!isCloud);
             unsigned short base=(unsigned short)(st.v.size()/3);
             const int order[6]={0,1,2,0,2,3}; for(int k=0;k<6;k++)st.idx.push_back(base+order[k]);
-            Color col=artisticPalette(id); float ambient=gDunKind==1?0.84f:(gDunKind==2?0.74f:(gDunKind==3?0.80f:0.58f)); float shade=isEmissiveBlock(id)?1.0f:F.shade*ambient;
+            Color col=artisticPalette(id); float ambient=gDunKind==1?0.84f:(gDunKind==2?0.74f:(gDunKind==3?0.50f:0.58f)); float shade=isEmissiveBlock(id)?1.0f:F.shade*ambient;
             unsigned char a=255;
             if(id==PORTAL_CORE)a=198; else if(id==LANTERN||id==EMBER||id==LAVA)a=208;
             else if(isEmissiveBlock(id))a=200; else if(id==WATER_DEEP||id==WATERFALL)a=140;
@@ -6201,7 +6611,7 @@ static std::vector<Mesh> buildDungeonMeshes(){
                 st.c.push_back((unsigned char)std::clamp(col.b*shade,0.0f,255.0f));st.c.push_back(a);}
         }
     }
-    flush(opaque,out); flush(cloud,gDunCloudMeshes);
+    flush(opaque,out,true); flush(cloud,gDunCloudMeshes);
     gDunVertices=0; for(auto&m:out)gDunVertices+=m.vertexCount;
     for(auto&m:gDunCloudMeshes)gDunCloudVertices+=m.vertexCount;
     printf("DUNGEON_MESH meshes=%d vertices=%ld cloudMeshes=%d cloudVertices=%ld\n",
@@ -6209,19 +6619,26 @@ static std::vector<Mesh> buildDungeonMeshes(){
     return out;
 }
 static void drawDungeonMinimap(Vector3 playerPos){
-    const int ox=1920-252,oy=44,scale=2;
-    DrawRectangle(ox-8,oy-8,DUN_X*scale+16,DUN_Z*scale+42,Color{18,14,28,205});
+    const float scale=228.0f/(float)DUN_X;
+    const int ox=1920-252,oy=44;
+    const int mw=(int)(DUN_X*scale), mh=(int)(DUN_Z*scale);
+    DrawRectangle(ox-8,oy-8,mw+16,mh+42,Color{18,14,28,205});
     DrawText(dungeonKindName(gDunKind),ox,oy+1,18,Color{255,220,170,255});
     for(int z=0;z<DUN_Z;z++)for(int x=0;x<DUN_X;x++){
         if(!gDunCarved[dunMapIdx(x,z)])continue;
-        Color col=gDunBlocked[dunMapIdx(x,z)]?Color{92,74,84,255}:(gDunKind==1?Color{92,150,82,255}:(gDunKind==2?Color{150,142,132,255}:(gDunKind==3?Color{220,220,235,255}:Color{150,132,112,255})));
-        DrawRectangle(ox+x*scale,oy+22+z*scale,scale,scale,col);
+        Color col=gDunBlocked[dunMapIdx(x,z)]?Color{92,74,84,255}:(gDunKind==1?Color{92,150,82,255}:(gDunKind==2?Color{150,142,132,255}:(gDunKind==3?Color{148,142,168,255}:Color{150,132,112,255})));
+        DrawRectangle(ox+(int)(x*scale),oy+22+(int)(z*scale),(int)ceilf(scale),(int)ceilf(scale),col);
     }
-    DrawCircle(ox+(int)gDunExit.x*scale,oy+22+(int)gDunExit.y*scale,5,Color{190,120,255,255});
-    for(auto&l:gDunLoot) if(!l.taken) DrawCircle(ox+l.x*scale,oy+22+l.z*scale,4,GOLD);
+    for(auto&r:gDunRooms) if(r.role==3||r.role==2)
+        DrawCircleLines(ox+(int)((r.x+r.w/2)*scale),oy+22+(int)((r.z+r.d/2)*scale),7,
+            r.role==3?GOLD:Color{190,120,255,255});
+    DrawCircle(ox+(int)(gDunExit.x*scale),oy+22+(int)(gDunExit.y*scale),5,Color{190,120,255,255});
+    if(!gDunDoorOpen) DrawCircle(ox+(int)(gDunDoorX*scale),oy+22+(int)(gDunDoorZ*scale),4,Color{235,60,50,255});
+    DrawCircle(ox+(int)(gDunAltar.x*scale),oy+22+(int)(gDunAltar.y*scale),4,Color{120,230,255,255});
+    for(auto&l:gDunLoot) if(!l.taken) DrawCircle(ox+(int)(l.x*scale),oy+22+(int)(l.z*scale),4,GOLD);
     int px=(int)(playerPos.x/CUBE_SIZE),pz=(int)(playerPos.z/CUBE_SIZE);
-    DrawCircle(ox+px*scale,oy+22+pz*scale,6,Color{255,92,64,255});
-    DrawCircleLines(ox+px*scale,oy+22+pz*scale,8,WHITE);
+    DrawCircle(ox+(int)(px*scale),oy+22+(int)(pz*scale),6,Color{255,92,64,255});
+    DrawCircleLines(ox+(int)(px*scale),oy+22+(int)(pz*scale),8,WHITE);
 }
 
 // ----------------------------------------------------------------------------
@@ -6367,13 +6784,13 @@ static Color lerpColor(Color a, Color b, float t) {
     };
 }
 
-static void drawVoidGradient() {
+static void drawVoidGradient(bool darkCastle=false) {
     const int width = 1920;  // render target supersampling
     const int height = 1080;
     const int strips = 96;
-    const Color topColor     = { 18, 10, 38, 255 };
-    const Color horizonColor = { 92, 62, 128, 255 };
-    const Color bottomColor  = { 22, 12, 44, 255 };
+    const Color topColor     = darkCastle ? Color{ 8, 5, 22, 255 }  : Color{ 18, 10, 38, 255 };
+    const Color horizonColor = darkCastle ? Color{ 52, 34, 86, 255 } : Color{ 92, 62, 128, 255 };
+    const Color bottomColor  = darkCastle ? Color{ 10, 6, 28, 255 }  : Color{ 22, 12, 44, 255 };
 
     for (int i = 0; i < strips; i++) {
         float t = (float)i / (float)(strips - 1);
@@ -6391,7 +6808,8 @@ static void drawVoidGradient() {
     float radius = std::max((float)width, (float)height) * 0.72f;
     Vector2 center = { width / 2.0f, (float)((int)(height * 0.46f)) };
     DrawCircleGradient(center, radius,
-                       Color{ 150, 104, 190, 46 }, Color{ 150, 104, 190, 0 });
+                       darkCastle ? Color{ 96, 62, 140, 34 } : Color{ 150, 104, 190, 46 },
+                       darkCastle ? Color{ 96, 62, 140, 0 }  : Color{ 150, 104, 190, 0 });
 }
 
 // Shader terreno:
@@ -6422,20 +6840,20 @@ void main()
     // derivano lente. Ampiezze piccole in celle (0.017) = niente shimmer.
     if (anim > 0.5 && anim < 1.5) {          // stendardo: ancorato in alto
         float hang = clamp(phase, 0.0, 1.0);
-        float wave = sin(time * 2.3 + pos.x * 55.0 + pos.z * 41.0 - pos.y * 34.0);
-        float wave2 = sin(time * 3.7 + pos.x * 90.0 - pos.y * 55.0);
+        float wave = sin(time * 0.95 + pos.x * 55.0 + pos.z * 41.0 - pos.y * 34.0);
+        float wave2 = sin(time * 1.45 + pos.x * 90.0 - pos.y * 55.0);
         pos.x += (wave * 0.55 + wave2 * 0.18) * hang * hang * 0.017;
         pos.z += (wave * 0.85) * hang * hang * 0.017;
         pos.y += wave2 * hang * 0.16 * 0.017;
     } else if (anim > 2.5 && anim < 3.5) {   // nuvola: deriva lenta
-        pos.x += sin(time * 0.16 + phase * 6.2831) * 1.6 * 0.017;
-        pos.z += cos(time * 0.11 + phase * 4.7) * 1.1 * 0.017;
-        pos.y += sin(time * 0.23 + phase * 9.4) * 0.35 * 0.017;
+        pos.x += sin(time * 0.045 + phase * 6.2831) * 1.3 * 0.017;
+        pos.z += cos(time * 0.032 + phase * 4.7) * 0.8 * 0.017;
+        pos.y += sin(time * 0.065 + phase * 9.4) * 0.22 * 0.017;
     } else if (anim > 3.5 && anim < 4.5) {   // foglie: respiro al vento
-        float sway = sin(time * 1.9 + pos.x * 70.0 + pos.z * 58.0 + pos.y * 22.0);
+        float sway = sin(time * 0.80 + pos.x * 70.0 + pos.z * 58.0 + pos.y * 22.0);
         pos.x += sway * 0.28 * 0.017;
         pos.z += sway * 0.18 * 0.017;
-        pos.y += sin(time * 2.6 + pos.x * 95.0) * 0.10 * 0.017;
+        pos.y += sin(time * 1.10 + pos.x * 95.0) * 0.10 * 0.017;
     }
     fragPosition = (matModel * vec4(pos, 1.0)).xyz;
     fragNormal = normalize(mat3(matModel) * vertexNormal);
@@ -6462,6 +6880,12 @@ uniform float fogTop;
 uniform float fogHeightFalloff;
 uniform float time;
 uniform float lightScale;
+// Lente di occlusione circolare attorno al player (screen-space):
+// foreground tra camera e player dissolto con bordo a gradiente.
+uniform vec2 lensCenterPx;   // centro player in pixel (origine basso-sinistra)
+uniform vec3 lensPlayerPos;  // piedi player (mondo)
+uniform float lensStrength;  // 0..1, ammorbidita in CPU (niente pop)
+uniform int lensPass;        // 0 opaco, 1 anello trasparente, 2 trasparente normale
 // Luci finte (Fase G): massimo 16 luci puntiformi vicine alla camera/player
 uniform int lightCount;
 uniform vec3 lightPos[16];
@@ -6471,6 +6895,24 @@ out vec4 finalColor;
 void main()
 {
     float dist = length(cameraPosition - fragPosition);
+    // --- Lente occlusione: solo foreground sopra i piedi del player ---
+    float lensAlpha = 1.0;
+    float lensT = 1.0;
+    if (lensStrength > 0.001) {
+        float playerDist = length(cameraPosition - lensPlayerPos);
+        float screenDist = length(gl_FragCoord.xy - lensCenterPx);
+        // Niente dissolvenza sulle facce superiori basse (basamento/tetti
+        // cutaway): altrimenti la lente sembra un tappeto viola sul pavimento.
+        bool lowTopFace = abs(fragNormal.y) > 0.7 && fragPosition.y < lensPlayerPos.y + 0.085;
+        if (dist < playerDist - 0.015 && fragPosition.y > lensPlayerPos.y + 0.003
+            && !lowTopFace && screenDist < 250.0) {
+            lensT = smoothstep(125.0, 250.0, screenDist);
+            float target = mix(0.06, 1.0, lensT);
+            lensAlpha = mix(1.0, target, lensStrength);
+        }
+    }
+    if (lensPass == 0 && lensAlpha < 0.985) discard;
+    if (lensPass == 1 && lensAlpha >= 0.985) discard;
     float distanceFog = 1.0 - exp(-pow(dist * fogDensity, 2.0));
     float heightFog = 1.0 / (1.0 + exp((fragPosition.y - fogTop) * fogHeightFalloff));
 
@@ -6619,8 +7061,8 @@ void main()
         // colore (deep piu' scuro), fresnel forte, glitter sole, caustiche,
         // schiuma chiara che pulsa sul bordo (materiale WATER_FOAM).
         vec2 wp = fragPosition.xz;
-        float w1 = sin(wp.x * 340.0 + time * 1.9) + sin(wp.y * 290.0 - time * 1.5);
-        float w2 = sin((wp.x + wp.y) * 210.0 - time * 2.4);
+        float w1 = sin(wp.x * 340.0 + time * 0.85) + sin(wp.y * 290.0 - time * 0.68);
+        float w2 = sin((wp.x + wp.y) * 210.0 - time * 1.05);
         vec3 waveN = normalize(vec3(w1 * 0.055 + w2 * 0.035, 1.0, w2 * 0.055 - w1 * 0.03));
         float foamMat = smoothstep(0.72, 0.88, dot(fragColor.rgb, vec3(0.333)));
         if (N.y > 0.7) {
@@ -6634,16 +7076,16 @@ void main()
             base += vec3(1.0, 0.97, 0.88) * glit * 0.85 * shadow;
             // caustiche animate
             vec2 cp = wp * 165.0;
-            float ca = sin(cp.x + time * 1.7) * sin(cp.y - time * 1.3)
-                     + sin((cp.x + cp.y) * 0.7 - time * 2.1);
+            float ca = sin(cp.x + time * 0.75) * sin(cp.y - time * 0.58)
+                     + sin((cp.x + cp.y) * 0.7 - time * 0.92);
             ca = pow(clamp(ca * 0.33 + 0.5, 0.0, 1.0), 8.0);
             base += vec3(0.45, 0.75, 0.85) * ca * 0.10;
             // schiuma bordo: bianco pulsante, niente taglio netto
-            float foamPulse = 0.75 + 0.25 * sin(time * 2.2 + wp.x * 180.0 + wp.y * 150.0);
+            float foamPulse = 0.75 + 0.25 * sin(time * 0.95 + wp.x * 180.0 + wp.y * 150.0);
             base = mix(base, vec3(0.88, 0.95, 0.98), foamMat * foamPulse * 0.62);
         } else {
             // pareti cascata/colonne: striature verticali che scorrono
-            float streak = 0.5 + 0.5 * sin(wp.x * 420.0 + wp.y * 420.0 + fragPosition.y * 60.0 - time * 6.0);
+            float streak = 0.5 + 0.5 * sin(wp.x * 420.0 + wp.y * 420.0 + fragPosition.y * 60.0 - time * 2.6);
             base = mix(base * 0.8, vec3(0.75, 0.90, 0.98), streak * 0.35 + foamMat * 0.4);
         }
     }
@@ -6657,7 +7099,7 @@ void main()
     if (animBanner) {
         // Pieghe morbide che viaggiano nel telo + emblema oro proceduralmente
         // stabile sulle facce frontali; niente variazione per-pixel casuale.
-        float fold = sin(cellPos.x * 2.4 + cellPos.z * 2.4 - cellPos.y * 1.1 + time * 2.3);
+        float fold = sin(cellPos.x * 2.4 + cellPos.z * 2.4 - cellPos.y * 1.1 + time * 0.95);
         lit *= 0.88 + fold * 0.10;
         vec2 buv = abs(N.z) > 0.5 ? cellPos.xy : cellPos.zy;
         float diamond = abs(fract(buv.x / 5.0) - 0.5) + abs(fract(buv.y / 7.0) - 0.5);
@@ -6667,9 +7109,9 @@ void main()
         // Cascata voxel: striature verticali che scorrono verso il basso,
         // schiuma luminosa in basso, riflesso cielo fresnel.
         float streak = 0.5 + 0.5 * sin(cellPos.x * 5.1 + cellPos.z * 5.1
-                                       + cellPos.y * 2.2 - time * 7.0);
+                                       + cellPos.y * 2.2 - time * 2.7);
         float streak2 = 0.5 + 0.5 * sin(cellPos.x * 11.0 - cellPos.z * 9.0
-                                        + cellPos.y * 4.0 - time * 11.0);
+                                        + cellPos.y * 4.0 - time * 4.1);
         vec3 fallCol = mix(vec3(0.20, 0.58, 0.86), vec3(0.78, 0.94, 1.0),
                            streak * 0.55 + streak2 * 0.30);
         float foam = smoothstep(3.5, 0.0, cellPos.y);
@@ -6680,10 +7122,12 @@ void main()
         // bordo luminoso verso il sole, interno viola-azzurro del void.
         float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.0);
         float sunSide = clamp(dot(N, sunDir) * 0.5 + 0.5, 0.0, 1.0);
-        vec3 cloudCol = mix(vec3(0.62, 0.64, 0.86), vec3(1.0, 0.98, 1.0),
-                            0.35 + sunSide * 0.45);
-        cloudCol = mix(cloudCol, vec3(0.78, 0.88, 1.0), fres * 0.55);
-        lit = cloudCol * (0.92 + hash2 * 0.10);
+        // Lastre Minecraft: sopra chiaro, fianchi viola-grigio netti, sotto cupo.
+        vec3 cloudCol = mix(vec3(0.29, 0.26, 0.50), vec3(0.57, 0.54, 0.76),
+                            0.20 + sunSide * 0.40);
+        cloudCol = mix(cloudCol, vec3(0.46, 0.50, 0.74), fres * 0.34);
+        float faceShade = N.y > 0.7 ? 1.00 : (N.y < -0.7 ? 0.45 : 0.68);
+        lit = cloudCol * faceShade * (0.96 + hash2 * 0.06);
     }
     if (emissive) {
         // Gradiente interno stabile: centro/basso chiaro, bordi saturi.
@@ -6742,15 +7186,15 @@ void main()
     // azzurro piatto, altrimenti la silhouette dei coni resta visibile.
     vec2 screenUv = gl_FragCoord.xy / vec2(1920.0, 1080.0);
     float bgT = 1.0 - screenUv.y;
-    vec3 bgTop = vec3(18.0, 10.0, 38.0) / 255.0;
+    vec3 bgTop = fogColor * vec3(0.20, 0.16, 0.30);
     vec3 bgHorizon = fogColor;
-    vec3 bgBottom = vec3(22.0, 12.0, 44.0) / 255.0;
+    vec3 bgBottom = fogColor * vec3(0.24, 0.19, 0.34);
     vec3 background = (bgT < 0.58)
         ? mix(bgTop, bgHorizon, pow(bgT / 0.58, 1.65))
         : mix(bgHorizon, bgBottom, pow((bgT - 0.58) / 0.42, 1.25));
     float haloDist = length((screenUv - vec2(0.5, 0.54)) * vec2(1920.0, 1080.0));
     float halo = clamp(1.0 - haloDist / 1382.0, 0.0, 1.0) * (42.0 / 255.0);
-    background = mix(background, vec3(150.0, 104.0, 190.0) / 255.0, halo);
+    background = mix(background, fogColor * 1.55, halo);
 
     if (voidPeak) {
         // Dissolvenza ampia per altezza: base completamente nel void,
@@ -6777,9 +7221,14 @@ void main()
     vec2 vigUv = gl_FragCoord.xy / vec2(1920.0, 1080.0) - 0.5;
     color *= 1.0 - dot(vigUv, vigUv) * 0.42;
     float outAlpha = 1.0;
-    if (animCloud) {
+    if (lensPass == 1) {
+        // Bordo lente: alpha a gradiente + filo caldo appena percettibile
+        float rim = smoothstep(0.62, 0.88, lensT) * (1.0 - smoothstep(0.88, 1.0, lensT));
+        color += vec3(1.0, 0.82, 0.55) * rim * 0.07 * lensStrength;
+        outAlpha = lensAlpha;
+    } else if (animCloud) {
         float fresA = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.0);
-        outAlpha = 0.27 + fresA * 0.30; // soft alpha, bordo piu' presente
+        outAlpha = (0.70 + fresA * 0.18) * lensAlpha; // corpose, lente le dissolve
     } else if (animFall) {
         outAlpha = 0.88;
     }
@@ -6810,7 +7259,7 @@ void main()
     float lod = 1.0 - smoothstep(1.35, 2.05, dist);
     pos = base + (pos - base) * lod;
     float bendAmt = vertexTexCoord.y * vertexTexCoord.y;
-    float sway = sin(time * 2.1 + vertexTexCoord.x
+    float sway = sin(time * 0.95 + vertexTexCoord.x
                      + base.x * 13.0 + base.z * 9.0) * 0.010;
     pos.x += sway * bendAmt;
     pos.z += sway * 0.6 * bendAmt;
@@ -6824,10 +7273,26 @@ static const char* SCATTER_FRAGMENT_SHADER = R"GLSL(
 in vec3 fragPosition;
 in vec4 fragColor;
 uniform vec3 cameraPosition;
+uniform vec2 lensCenterPx;
+uniform vec3 lensPlayerPos;
+uniform float lensStrength;
+uniform int lensPass;
 out vec4 finalColor;
 void main()
 {
     float dist = length(cameraPosition - fragPosition);
+    float lensAlpha = 1.0;
+    if (lensStrength > 0.001) {
+        float playerDist = length(cameraPosition - lensPlayerPos);
+        float screenDist = length(gl_FragCoord.xy - lensCenterPx);
+        if (dist < playerDist - 0.015 && fragPosition.y > lensPlayerPos.y + 0.003
+            && screenDist < 250.0) {
+            float t = smoothstep(125.0, 250.0, screenDist);
+            lensAlpha = mix(1.0, mix(0.06, 1.0, t), lensStrength);
+        }
+    }
+    if (lensPass == 0 && lensAlpha < 0.985) discard;
+    if (lensPass == 1 && lensAlpha >= 0.985) discard;
     float fog = clamp(1.0 - exp(-pow(dist * 0.035, 2.0)), 0.0, 0.98);
     fog = max(fog, smoothstep(3.8, 5.9, dist));
     vec3 color = mix(fragColor.rgb, vec3(92.0, 62.0, 128.0) / 255.0, fog);
@@ -6835,7 +7300,7 @@ void main()
     color = mix(vec3(lum), color, 1.12) * vec3(1.04, 1.0, 0.94);
     vec2 vigUv = gl_FragCoord.xy / vec2(1920.0, 1080.0) - 0.5;
     color *= 1.0 - dot(vigUv, vigUv) * 0.42;
-    finalColor = vec4(clamp(color, 0.0, 1.0), 1.0);
+    finalColor = vec4(clamp(color, 0.0, 1.0), lensPass == 1 ? lensAlpha : 1.0);
 }
 )GLSL";
 static const char* DEPTH_VERTEX_SHADER = R"GLSL(
@@ -7620,6 +8085,16 @@ int main(int argc, char** argv) {
     if (scatterShader.id != 0) scatterMaterial.shader = scatterShader;
     int scatterTimeLoc = GetShaderLocation(scatterShader, "time");
     int scatterCameraLoc = GetShaderLocation(scatterShader, "cameraPosition");
+    // Lente di occlusione circolare (fog + scatter condividono le uniform)
+    int fogLensCenterLoc = GetShaderLocation(fogShader, "lensCenterPx");
+    int fogLensPlayerLoc = GetShaderLocation(fogShader, "lensPlayerPos");
+    int fogLensStrengthLoc = GetShaderLocation(fogShader, "lensStrength");
+    int fogLensPassLoc = GetShaderLocation(fogShader, "lensPass");
+    int scatterLensCenterLoc = GetShaderLocation(scatterShader, "lensCenterPx");
+    int scatterLensPlayerLoc = GetShaderLocation(scatterShader, "lensPlayerPos");
+    int scatterLensStrengthLoc = GetShaderLocation(scatterShader, "lensStrength");
+    int scatterLensPassLoc = GetShaderLocation(scatterShader, "lensPass");
+    float lensStrength = 0.0f; // ammorbidita: niente pop quando entra/esce da un muro
     Shader depthShader = LoadShaderFromMemory(DEPTH_VERTEX_SHADER, DEPTH_FRAGMENT_SHADER);
     Material depthMaterial = LoadMaterialDefault();
     if (depthShader.id != 0) depthMaterial.shader = depthShader;
@@ -7671,7 +8146,20 @@ int main(int argc, char** argv) {
     float surfaceReturnYaw = player.yaw;
     float transitionFade = 0.0f;
     int dungeonLootCount = 0;
+    // Tour gameplay dungeon articolato: percorso camminato continuo (niente
+    // teletrasporti), usato per registrare la demo video richiesta.
+    const bool articulatedTour = autotest && autotestView &&
+        strcmp(autotestView, "articulatedtour") == 0;
+    std::vector<Vector2> articulatedPath;
+    std::vector<float> articulatedSegmentEnds;
+    float articulatedTravel = 0.0f;
+    int articulatedPauseFrames = 24; // pausa iniziale allo spawn (frame registrati)
+    int articulatedSurfaceHold = 0;
+    bool articulatedPathReady = false;
+    bool articulatedTourFinished = false;
+    const char* articulatedCaption = "Spawn";
     std::vector<Mesh> dungeonMeshes;
+    Vector3 lensDemoBase = {0,0,0}; bool lensDemoBaseOk = false; // vista autotest lente
     auto enterDungeon = [&](int entranceIndex) {
         if (entranceIndex < 0 || entranceIndex >= (int)gDungeonEntrances.size()) return;
         surfaceReturnPos = player.position; surfaceReturnYaw = player.yaw;
@@ -7691,21 +8179,48 @@ int main(int argc, char** argv) {
         printf("DUNGEON_EXIT entrance=%d loot=%d\n", dungeonEntranceIndex, dungeonLootCount); fflush(stdout);
     };
     if (autotest && autotestView && (strcmp(autotestView,"dungeon")==0 || strcmp(autotestView,"dungeonloot")==0 ||
-        strcmp(autotestView,"forestdungeon")==0 || strcmp(autotestView,"mountaindungeon")==0 || (strcmp(autotestView,"celestialdungeon")==0||(strcmp(autotestView,"voidcastle")==0||strcmp(autotestView,"voidbridge")==0||strcmp(autotestView,"voidpiazza")==0||strcmp(autotestView,"voidhall")==0)))
+        strcmp(autotestView,"lens")==0 || strcmp(autotestView,"lensforest")==0 ||
+        strcmp(autotestView,"lensmountain")==0 || strcmp(autotestView,"lenscastle")==0 ||
+        strcmp(autotestView,"lensmove")==0 ||
+        strcmp(autotestView,"forestdungeon")==0 || strcmp(autotestView,"mountaindungeon")==0 || (strcmp(autotestView,"celestialdungeon")==0||(strcmp(autotestView,"voidcastle")==0||strcmp(autotestView,"voidbridge")==0||strcmp(autotestView,"voidpiazza")==0||strcmp(autotestView,"voidhall")==0||strcmp(autotestView,"articulatedtour")==0)))
         && !gDungeonEntrances.empty()) {
-        int wantKind = strcmp(autotestView,"forestdungeon")==0?1:(strcmp(autotestView,"mountaindungeon")==0?2:((strcmp(autotestView,"celestialdungeon")==0||(strcmp(autotestView,"voidcastle")==0||strcmp(autotestView,"voidbridge")==0||strcmp(autotestView,"voidpiazza")==0||strcmp(autotestView,"voidhall")==0))?3:0));
+        int wantKind = (strcmp(autotestView,"forestdungeon")==0||strcmp(autotestView,"lensforest")==0)?1:((strcmp(autotestView,"mountaindungeon")==0||strcmp(autotestView,"lensmountain")==0)?2:((strcmp(autotestView,"celestialdungeon")==0||(strcmp(autotestView,"voidcastle")==0||strcmp(autotestView,"voidbridge")==0||strcmp(autotestView,"voidpiazza")==0||strcmp(autotestView,"voidhall")==0||strcmp(autotestView,"articulatedtour")==0||strcmp(autotestView,"lenscastle")==0||strcmp(autotestView,"lensmove")==0))?3:0));
         int entranceIdx=0;
         for(int i=0;i<(int)gDungeonEntrances.size();i++) if(gDungeonEntrances[i].kind==wantKind) entranceIdx=i;
         player.position = {gDungeonEntrances[entranceIdx].x * CUBE_SIZE,
                            (float)(gDungeonEntrances[entranceIdx].baseY + 2) * CUBE_SIZE,
                            gDungeonEntrances[entranceIdx].z * CUBE_SIZE};
         enterDungeon(entranceIdx);
-        if (wantKind>0) player.position = {61.0f*CUBE_SIZE,CUBE_SIZE,46.0f*CUBE_SIZE};
-        if (strcmp(autotestView,"voidbridge")==0) player.position={39.0f*CUBE_SIZE,CUBE_SIZE,58.0f*CUBE_SIZE};
-        if (strcmp(autotestView,"voidpiazza")==0) player.position={54.0f*CUBE_SIZE,CUBE_SIZE,29.0f*CUBE_SIZE};
-        if (strcmp(autotestView,"voidhall")==0) player.position={90.0f*CUBE_SIZE,CUBE_SIZE,28.0f*CUBE_SIZE};
+        if (wantKind>0 && !articulatedTour) player.position = {gDunPool.x*CUBE_SIZE,CUBE_SIZE,(gDunPool.y+8.0f)*CUBE_SIZE};
+        if (strcmp(autotestView,"voidbridge")==0) player.position={gDunBridgeSpot.x*CUBE_SIZE,CUBE_SIZE,gDunBridgeSpot.y*CUBE_SIZE};
+        if (strcmp(autotestView,"voidpiazza")==0) player.position={(gDunPool.x-7.0f)*CUBE_SIZE,CUBE_SIZE,(gDunPool.y+8.0f)*CUBE_SIZE};
+        if (strcmp(autotestView,"voidhall")==0) player.position={(gDunAltar.x-4.0f)*CUBE_SIZE,CUBE_SIZE,(gDunAltar.y+6.0f)*CUBE_SIZE};
+        if (strncmp(autotestView,"lens",4)==0) {
+            // Cerca cella scavata con colonna alta (>=9) tra camera e player:
+            // camera a sud-ovest (yaw 45 gradi), occlusore a offset (-t,+t).
+            int bestScore=-1,bestX=(int)gDunSpawn.x,bestZ=(int)gDunSpawn.y;
+            for(int z=6;z<DUN_Z-6;z++)for(int x=6;x<DUN_X-6;x++){
+                if(!gDunCarved[dunMapIdx(x,z)]||gDunBlocked[dunMapIdx(x,z)])continue;
+                bool clear=true;
+                for(int dz=-2;dz<=2&&clear;dz++)for(int dx=-2;dx<=2;dx++)
+                    if(!gDunCarved[dunMapIdx(x+dx,z+dz)]||gDunBlocked[dunMapIdx(x+dx,z+dz)])clear=false;
+                if(!clear)continue;
+                int score=0;
+                for(int t=3;t<=9;t++){
+                    int ox=x-(int)roundf(0.7071f*t),oz=z+(int)roundf(0.7071f*t);
+                    int h=0; for(int y=1;y<DUN_Y;y++){uint8_t id=dunGet(ox,y,oz);
+                        if(id!=AIR&&id!=WATER&&id!=CLOUD&&id!=CLOUD_SOFT)h=y;}
+                    if(h>=9)score+=h-(t-3)*2;
+                }
+                if(score>bestScore){bestScore=score;bestX=x;bestZ=z;}
+            }
+            player.position={(bestX+0.5f)*CUBE_SIZE,CUBE_SIZE,(bestZ+0.5f)*CUBE_SIZE};
+            lensDemoBase=player.position; lensDemoBaseOk=true;
+            printf("AUTOTEST_LENS kind=%d cell=%d,%d score=%d\n",wantKind,bestX,bestZ,bestScore);
+            fflush(stdout);
+        }
         if (strcmp(autotestView,"dungeonloot")==0) {
-            player.position = {88.0f * CUBE_SIZE, CUBE_SIZE, 58.0f * CUBE_SIZE};
+            player.position = {gDunVault.x * CUBE_SIZE, CUBE_SIZE, gDunVault.y * CUBE_SIZE};
             if (gDunLoot.size() > 3) { gDunLoot[3].taken = true; dungeonLootCount = 1; }
         }
     }
@@ -7803,7 +8318,9 @@ int main(int argc, char** argv) {
                 autotestFrameMsTotal += frameMs;
                 autotestFrameMsMax = std::max(autotestFrameMsMax, frameMs);
             }
-            dt = 1.0f / 60.0f; // movimento deterministico nel confronto prima/dopo
+            // Tour video: ogni frame renderizzato vale 3 frame di gioco,
+            // cosi' si registra ogni frame senza renderizzare frame scartati.
+            dt = articulatedTour ? 3.0f / 60.0f : 1.0f / 60.0f;
         } else {
             // Clamp dt: un frame lento non deve far saltare player e camera
             dt = std::min(dt, 1.0f / 30.0f);
@@ -7848,7 +8365,7 @@ int main(int argc, char** argv) {
 
         // Autotest: avanti con leggera curva e rotazione camera, come un
         // giocatore che esplora. Stesso input in ogni confronto prima/dopo.
-        if (autotest && autotestView && (propCloseView || strcmp(autotestView, "cave") == 0 || strcmp(autotestView, "grove") == 0 || strcmp(autotestView, "ruins") == 0 || strcmp(autotestView, "bridge") == 0 || strcmp(autotestView, "water") == 0 || strcmp(autotestView, "village") == 0 || strcmp(autotestView, "portal") == 0 || strcmp(autotestView, "edge") == 0 || strcmp(autotestView,"ruinsentrance")==0 || strcmp(autotestView,"dungeontour")==0 || strcmp(autotestView,"biometour")==0 || strcmp(autotestView,"forestentrance")==0 || strcmp(autotestView,"mountainentrance")==0 || strcmp(autotestView,"celestialentrance")==0 || strcmp(autotestView,"dungeon")==0 || strcmp(autotestView,"dungeonloot")==0 || strcmp(autotestView,"forestdungeon")==0 || strcmp(autotestView,"mountaindungeon")==0 || (strcmp(autotestView,"celestialdungeon")==0||(strcmp(autotestView,"voidcastle")==0||strcmp(autotestView,"voidbridge")==0||strcmp(autotestView,"voidpiazza")==0||strcmp(autotestView,"voidhall")==0)))) {
+        if (autotest && autotestView && (propCloseView || strcmp(autotestView, "cave") == 0 || strcmp(autotestView, "grove") == 0 || strcmp(autotestView, "ruins") == 0 || strcmp(autotestView, "bridge") == 0 || strcmp(autotestView, "water") == 0 || strcmp(autotestView, "village") == 0 || strcmp(autotestView, "portal") == 0 || strcmp(autotestView, "edge") == 0 || strcmp(autotestView,"ruinsentrance")==0 || strcmp(autotestView,"dungeontour")==0 || strcmp(autotestView,"biometour")==0 || strcmp(autotestView,"forestentrance")==0 || strcmp(autotestView,"mountainentrance")==0 || strcmp(autotestView,"celestialentrance")==0 || strcmp(autotestView,"dungeon")==0 || strcmp(autotestView,"dungeonloot")==0 || strncmp(autotestView,"lens",4)==0 || strcmp(autotestView,"forestdungeon")==0 || strcmp(autotestView,"mountaindungeon")==0 || (strcmp(autotestView,"celestialdungeon")==0||(strcmp(autotestView,"voidcastle")==0||strcmp(autotestView,"voidbridge")==0||strcmp(autotestView,"voidpiazza")==0||strcmp(autotestView,"voidhall")==0||strcmp(autotestView,"articulatedtour")==0)))) {
             leftX = 0.0f; leftY = 0.0f; rightX = 0.0f; // viste spot: fermo, animano acqua/vento
         } else if (autotest) {
             // Giro circolare attorno allo spawn: resta nella zona leggibile
@@ -7898,11 +8415,7 @@ int main(int argc, char** argv) {
             } else if (!gDunDoorOpen && ddoor < 7.0f) {
                 interactPrompt = "F: apri la porta del tesoro";
                 if (IsKeyPressed(KEY_F)) {
-                    gDunDoorOpen = true;
-                    for (int z = gDunDoorZ - 2; z <= gDunDoorZ + 2; z++) {
-                        for (int y = 1; y <= 8; y++) dunSet(gDunDoorX, y, z, AIR);
-                        gDunBlocked[dunMapIdx(gDunDoorX, z)] = 0;
-                    }
+                    openDungeonDoor();
                     for (Mesh& m : dungeonMeshes) UnloadMesh(m);
                     dungeonMeshes = buildDungeonMeshes();
                     printf("DUNGEON_DOOR_OPEN\n"); fflush(stdout);
@@ -7923,7 +8436,7 @@ int main(int argc, char** argv) {
                 player.position={gDungeonEntrances[idx].x*CUBE_SIZE,(float)(gDungeonEntrances[idx].baseY+2)*CUBE_SIZE,gDungeonEntrances[idx].z*CUBE_SIZE};
                 smoothedTarget=player.position;playerVisualY=player.position.y;};
             auto goInside=[&](int kind){int idx=entranceOfKind(kind);if(idx<0)return;goEntrance(kind);enterDungeon(idx);
-                player.position={61.0f*CUBE_SIZE,CUBE_SIZE,46.0f*CUBE_SIZE};smoothedTarget=player.position;playerVisualY=player.position.y;};
+                player.position={gDunPool.x*CUBE_SIZE,CUBE_SIZE,(gDunPool.y+8.0f)*CUBE_SIZE};smoothedTarget=player.position;playerVisualY=player.position.y;};
             if(autotestFrame==10&&!inDungeon) goEntrance(1);
             else if(autotestFrame==55&&!inDungeon) goInside(1);
             else if(autotestFrame==115&&inDungeon){exitDungeon();goEntrance(2);smoothedTarget=player.position;playerVisualY=player.position.y;}
@@ -7932,25 +8445,28 @@ int main(int argc, char** argv) {
             else if(autotestFrame==265&&!inDungeon) goInside(3);
             else if(autotestFrame==325&&inDungeon){exitDungeon();smoothedTarget=player.position;playerVisualY=player.position.y;}
         }
+        // Demo lente in movimento: player oscilla dietro l'occlusore.
+        if (autotest && autotestView && strcmp(autotestView,"lensmove")==0 && inDungeon && lensDemoBaseOk) {
+            float off = sinf((float)autotestFrame * 0.045f) * 4.0f * CUBE_SIZE;
+            Vector3 np = {lensDemoBase.x + off * 0.7071f, CUBE_SIZE, lensDemoBase.z + off * 0.7071f};
+            if (dungeonWalkableWorld(np.x, np.z)) player.position = np;
+            player.velocity = {0,0};
+        }
         // Tour autotest: superficie -> ingresso -> dungeon -> tesoro -> ritorno.
         if (autotest && autotestView && strcmp(autotestView,"dungeontour")==0 && !gDungeonEntrances.empty()) {
             if (autotestFrame == 30 && !inDungeon) {
                 player.position = {gDungeonEntrances[0].x*CUBE_SIZE,(float)(gDungeonEntrances[0].baseY+2)*CUBE_SIZE,gDungeonEntrances[0].z*CUBE_SIZE};
                 enterDungeon(0); smoothedTarget=player.position; playerVisualY=player.position.y;
             } else if (autotestFrame == 90 && inDungeon) {
-                player.position = {61.0f*CUBE_SIZE,CUBE_SIZE,46.0f*CUBE_SIZE};
+                player.position = {gDunPool.x*CUBE_SIZE,CUBE_SIZE,(gDunPool.y+8.0f)*CUBE_SIZE};
                 smoothedTarget=player.position; playerVisualY=player.position.y;
             } else if (autotestFrame == 150 && inDungeon) {
                 // Simula F sulla porta del tesoro, poi entra e raccoglie una cassa.
-                gDunDoorOpen = true;
-                for (int z = gDunDoorZ - 2; z <= gDunDoorZ + 2; z++) {
-                    for (int y = 1; y <= 8; y++) dunSet(gDunDoorX, y, z, AIR);
-                    gDunBlocked[dunMapIdx(gDunDoorX, z)] = 0;
-                }
+                openDungeonDoor();
                 for (Mesh& m : dungeonMeshes) UnloadMesh(m);
                 dungeonMeshes = buildDungeonMeshes();
                 printf("DUNGEON_DOOR_OPEN\n"); fflush(stdout);
-                player.position = {88.0f*CUBE_SIZE,CUBE_SIZE,58.0f*CUBE_SIZE};
+                player.position = {gDunVault.x*CUBE_SIZE,CUBE_SIZE,gDunVault.y*CUBE_SIZE};
                 if (gDunLoot.size() > 3 && !gDunLoot[3].taken) {
                     gDunLoot[3].taken = true; dungeonLootCount++;
                     printf("DUNGEON_LOOT count=%d\n", dungeonLootCount); fflush(stdout);
@@ -7959,6 +8475,221 @@ int main(int argc, char** argv) {
             } else if (autotestFrame == 240 && inDungeon) {
                 exitDungeon(); smoothedTarget=player.position; playerVisualY=player.position.y;
             }
+        }
+
+        // Tour gameplay articolato: spawn -> altare -> tesoro/loot -> uscita,
+        // camminando davvero lungo corridoi e stanze (pathfinding con
+        // clearance dai muri, camera e minimappa seguono il player).
+        if (articulatedTour && inDungeon && !articulatedPathReady) {
+            auto isDoorCell = [&](int x, int z) {
+                return gDunDoorHorizontal
+                    ? (z == gDunDoorZ && abs(x - gDunDoorX) <= gDunDoorSpan / 2)
+                    : (x == gDunDoorX && abs(z - gDunDoorZ) <= gDunDoorSpan / 2);
+            };
+            auto walkCell = [&](int x, int z) {
+                if (x < 1 || x >= DUN_X - 1 || z < 1 || z >= DUN_Z - 1) return false;
+                size_t i = dunMapIdx(x, z);
+                return gDunCarved[i] && (!gDunBlocked[i] || isDoorCell(x, z));
+            };
+            auto nearestWalk = [&](float tx, float tz) {
+                std::pair<int,int> best{(int)tx, (int)tz};
+                float bestScore = 1e30f;
+                for (int z = 1; z < DUN_Z - 1; z++) for (int x = 1; x < DUN_X - 1; x++) {
+                    if (!walkCell(x, z)) continue;
+                    float dx = x - tx, dz = z - tz;
+                    float score = dx * dx + dz * dz;
+                    if (score < bestScore) { bestScore = score; best = {x, z}; }
+                }
+                return best;
+            };
+            auto findPath = [&](std::pair<int,int> start, std::pair<int,int> goal) {
+                const float INF = 1e30f;
+                std::vector<float> dist((size_t)DUN_X * DUN_Z, INF);
+                std::vector<int> parent((size_t)DUN_X * DUN_Z, -1);
+                using Node = std::tuple<float,float,int,int>; // f, g, x, z
+                std::priority_queue<Node, std::vector<Node>, std::greater<Node>> pq;
+                dist[dunMapIdx(start.first, start.second)] = 0.0f;
+                pq.push({0.0f, 0.0f, start.first, start.second});
+                const int dirs[4][2] = {{1,0},{-1,0},{0,1},{0,-1}};
+                while (!pq.empty()) {
+                    auto [fScore, cost, x, z] = pq.top(); pq.pop(); (void)fScore;
+                    if (cost > dist[dunMapIdx(x, z)] + 0.001f) continue;
+                    if (x == goal.first && z == goal.second) break;
+                    for (auto& d : dirs) {
+                        int nx = x + d[0], nz = z + d[1];
+                        if (!walkCell(nx, nz)) continue;
+                        // Penalita' vicino a muri/props: il percorso resta
+                        // al centro dei corridoi invece di rasentare i bordi.
+                        float penalty = 0.0f;
+                        for (int dz = -2; dz <= 2; dz++) for (int dx = -2; dx <= 2; dx++) {
+                            if (dx == 0 && dz == 0) continue;
+                            if (!walkCell(nx + dx, nz + dz)) {
+                                int ad = std::max(abs(dx), abs(dz));
+                                penalty += (ad == 1 ? 0.42f : 0.07f);
+                            }
+                        }
+                        float nd = cost + 1.0f + penalty;
+                        size_t ni = dunMapIdx(nx, nz);
+                        if (nd < dist[ni]) {
+                            dist[ni] = nd;
+                            parent[ni] = (int)dunMapIdx(x, z);
+                            float h = (float)(abs(goal.first - nx) + abs(goal.second - nz));
+                            pq.push({nd + h, nd, nx, nz});
+                        }
+                    }
+                }
+                std::vector<Vector2> cells;
+                if (dist[dunMapIdx(goal.first, goal.second)] >= INF * 0.5f) return cells;
+                int cur = (int)dunMapIdx(goal.first, goal.second);
+                while (cur >= 0) {
+                    cells.push_back({(float)(cur / DUN_Z), (float)(cur % DUN_Z)});
+                    if (cur == (int)dunMapIdx(start.first, start.second)) break;
+                    cur = parent[(size_t)cur];
+                }
+                std::reverse(cells.begin(), cells.end());
+                // Scorciatoie in linea retta dove c'e' clearance: niente
+                // zig-zag cella per cella dentro stanze e corridoi larghi.
+                std::vector<Vector2> smooth;
+                if (!cells.empty()) {
+                    smooth.push_back(cells.front());
+                    size_t i = 0;
+                    while (i + 1 < cells.size()) {
+                        size_t far = i + 1;
+                        size_t limit = std::min(cells.size() - 1, i + 90);
+                        for (size_t j = limit; j > i + 1; j--) {
+                            float ax = cells[i].x, az = cells[i].y;
+                            float bx = cells[j].x, bz = cells[j].y;
+                            float len = hypotf(bx - ax, bz - az);
+                            int steps = std::max(1, (int)ceilf(len * 2.0f));
+                            bool clear = true;
+                            for (int st = 0; st <= steps && clear; st++) {
+                                float t = (float)st / (float)steps;
+                                int cx = (int)lroundf(ax + (bx - ax) * t);
+                                int cz = (int)lroundf(az + (bz - az) * t);
+                                for (int dz = -1; dz <= 1 && clear; dz++)
+                                    for (int dx = -1; dx <= 1; dx++)
+                                        if (!walkCell(cx + dx, cz + dz)) clear = false;
+                            }
+                            if (clear) { far = j; break; }
+                        }
+                        smooth.push_back(cells[far]);
+                        i = far;
+                    }
+                }
+                return smooth;
+            };
+            auto appendSegment = [&](std::pair<int,int> from, std::pair<int,int> to) {
+                auto seg = findPath(from, to);
+                for (size_t i = 0; i < seg.size(); i++) {
+                    if (i == 0 && !articulatedPath.empty()) continue;
+                    articulatedPath.push_back(seg[i]);
+                }
+                float total = 0.0f;
+                for (size_t i = 1; i < articulatedPath.size(); i++)
+                    total += hypotf(articulatedPath[i].x - articulatedPath[i-1].x,
+                                    articulatedPath[i].y - articulatedPath[i-1].y);
+                articulatedSegmentEnds.push_back(total);
+                return seg.empty() ? from : std::pair<int,int>{(int)seg.back().x, (int)seg.back().y};
+            };
+            auto spawnCell = nearestWalk(gDunSpawn.x, gDunSpawn.y);
+            auto altarCell = nearestWalk(gDunAltar.x, gDunAltar.y);
+            auto vaultCell = nearestWalk(gDunVault.x, gDunVault.y);
+            auto exitCell = nearestWalk(gDunExit.x, gDunExit.y);
+            // Cassa del tesoro: la loot piu' vicina al centro del vault.
+            std::pair<int,int> lootCell = vaultCell;
+            float bestLoot = 1e30f;
+            for (auto& loot : gDunLoot) {
+                float dx = loot.x - gDunVault.x, dz = loot.z - gDunVault.y;
+                float d = dx * dx + dz * dz;
+                if (d < bestLoot) { bestLoot = d; lootCell = nearestWalk((float)loot.x, (float)loot.z); }
+            }
+            auto cur = spawnCell;
+            cur = appendSegment(cur, altarCell);
+            cur = appendSegment(cur, vaultCell);
+            cur = appendSegment(cur, lootCell);
+            cur = appendSegment(cur, exitCell);
+            articulatedPathReady = articulatedPath.size() > 1;
+            printf("ARTICULATED_TOUR points=%d segments=%d length_cells=%.0f altar=%.0f vault=%.0f loot=%.0f exit=%.0f\n",
+                   (int)articulatedPath.size(), (int)articulatedSegmentEnds.size(),
+                   articulatedSegmentEnds.empty() ? 0.0f : articulatedSegmentEnds.back(),
+                   articulatedSegmentEnds.size() > 0 ? articulatedSegmentEnds[0] : 0.0f,
+                   articulatedSegmentEnds.size() > 1 ? articulatedSegmentEnds[1] : 0.0f,
+                   articulatedSegmentEnds.size() > 2 ? articulatedSegmentEnds[2] : 0.0f,
+                   articulatedSegmentEnds.size() > 3 ? articulatedSegmentEnds[3] : 0.0f);
+            fflush(stdout);
+        }
+        if (articulatedTour && inDungeon && articulatedPathReady) {
+            player.velocity = {0, 0};
+            float totalLen = articulatedSegmentEnds.back();
+            if (articulatedPauseFrames > 0) {
+                articulatedPauseFrames--;
+            } else if (articulatedTravel < totalLen) {
+                float nextTravel = std::min(totalLen, articulatedTravel + 1.74f); // 34,8 celle/s nel video a 20 fps
+                // Pausa breve a fine segmento (altare, tesoro, loot).
+                for (size_t si = 0; si + 1 < articulatedSegmentEnds.size(); si++) {
+                    float end = articulatedSegmentEnds[si];
+                    if (articulatedTravel < end && nextTravel >= end) {
+                        nextTravel = end;
+                        articulatedPauseFrames = 18;
+                        break;
+                    }
+                }
+                articulatedTravel = nextTravel;
+            }
+            // Posizione sul percorso alla distanza percorsa.
+            float acc = 0.0f;
+            Vector2 pos = articulatedPath.front();
+            Vector2 dir{0, 1};
+            for (size_t i = 1; i < articulatedPath.size(); i++) {
+                float segLen = hypotf(articulatedPath[i].x - articulatedPath[i-1].x,
+                                      articulatedPath[i].y - articulatedPath[i-1].y);
+                if (articulatedTravel <= acc + segLen || i + 1 == articulatedPath.size()) {
+                    float t = segLen > 0.001f
+                        ? std::clamp((articulatedTravel - acc) / segLen, 0.0f, 1.0f) : 0.0f;
+                    pos = {articulatedPath[i-1].x + (articulatedPath[i].x - articulatedPath[i-1].x) * t,
+                           articulatedPath[i-1].y + (articulatedPath[i].y - articulatedPath[i-1].y) * t};
+                    if (segLen > 0.001f)
+                        dir = {(articulatedPath[i].x - articulatedPath[i-1].x) / segLen,
+                               (articulatedPath[i].y - articulatedPath[i-1].y) / segLen};
+                    break;
+                }
+                acc += segLen;
+            }
+            player.position = {pos.x * CUBE_SIZE, CUBE_SIZE, pos.y * CUBE_SIZE};
+            float desiredYaw = atan2f(dir.x, -dir.y);
+            float yawDiff = desiredYaw - player.yaw;
+            while (yawDiff > 3.14159265f) yawDiff -= 6.2831853f;
+            while (yawDiff < -3.14159265f) yawDiff += 6.2831853f;
+            player.yaw += yawDiff * (1.0f - expf(-8.0f * dt));
+            int segment = 0;
+            while (segment + 1 < (int)articulatedSegmentEnds.size() &&
+                   articulatedTravel >= articulatedSegmentEnds[(size_t)segment]) segment++;
+            articulatedCaption = segment == 0 ? "Spawn: corridoi lunghi, stanze L/T/croce"
+                : (segment == 1 ? "Altare: verso il tesoro"
+                : (segment == 2 ? "Tesoro: apri la cassa" : "Ritorno all'uscita"));
+            // Porta del tesoro e loot come con F, quando il player arriva.
+            if (!gDunDoorOpen && hypotf(pos.x - gDunDoorX, pos.y - gDunDoorZ) < 7.0f) {
+                openDungeonDoor();
+                for (Mesh& m : dungeonMeshes) UnloadMesh(m);
+                dungeonMeshes = buildDungeonMeshes();
+                printf("DUNGEON_DOOR_OPEN\n"); fflush(stdout);
+            }
+            for (auto& loot : gDunLoot) {
+                if (!loot.taken && hypotf(pos.x - loot.x, pos.y - loot.z) < 5.5f) {
+                    loot.taken = true; dungeonLootCount++;
+                    printf("DUNGEON_LOOT count=%d\n", dungeonLootCount); fflush(stdout);
+                }
+            }
+            if (articulatedTravel >= totalLen && articulatedPauseFrames <= 0) {
+                exitDungeon();
+                smoothedTarget = player.position; playerVisualY = player.position.y;
+                articulatedCaption = "Ritorno in superficie";
+                articulatedSurfaceHold = 40;
+            }
+        } else if (articulatedTour && !inDungeon && articulatedPathReady) {
+            player.velocity = {0, 0};
+            if (articulatedSurfaceHold > 0) articulatedSurfaceHold--;
+            else articulatedTourFinished = true;
         }
         transitionFade = std::max(0.0f, transitionFade - dt * 1.8f);
 
@@ -8208,7 +8939,7 @@ int main(int argc, char** argv) {
 
         if (fogShader.id != 0) {
             float cameraPos[3] = { camera.position.x, camera.position.y, camera.position.z };
-            float shaderTime = (float)GetTime();
+            float shaderTime = autotest ? (float)autotestFrame*(articulatedTour?3.0f:1.0f)/60.0f : (float)GetTime(); // autotest: tempo deterministico
             if (fogCameraLoc >= 0)
                 SetShaderValue(fogShader, fogCameraLoc, cameraPos, SHADER_UNIFORM_VEC3);
             if (fogTimeLoc >= 0)
@@ -8216,19 +8947,22 @@ int main(int argc, char** argv) {
         }
 
         if (fogShader.id != 0) {
-            float fd = inDungeon ? (gDunKind==1?0.007f:(gDunKind==2?0.010f:(gDunKind==3?0.005f:0.012f))) : FOG_DISTANCE_DENSITY;
+            float fd = inDungeon ? (gDunKind==1?0.007f:(gDunKind==2?0.010f:(gDunKind==3?0.0085f:0.012f))) : FOG_DISTANCE_DENSITY;
             float ft = inDungeon ? -10.0f : FOG_TOP_Y;
             SetShaderValue(fogShader, GetShaderLocation(fogShader, "fogDensity"), &fd, SHADER_UNIFORM_FLOAT);
             SetShaderValue(fogShader, GetShaderLocation(fogShader, "fogTop"), &ft, SHADER_UNIFORM_FLOAT);
-            float ls = (inDungeon && gDunKind==3) ? 0.30f : 0.58f;
+            float ls = (inDungeon && gDunKind==3) ? 0.32f : 0.58f;
             SetShaderValue(fogShader, GetShaderLocation(fogShader, "lightScale"), &ls, SHADER_UNIFORM_FLOAT);
+            float fc[3] = { 92.0f/255.0f, 62.0f/255.0f, 128.0f/255.0f };
+            if (inDungeon && gDunKind==3) { fc[0]=52.0f/255.0f; fc[1]=34.0f/255.0f; fc[2]=86.0f/255.0f; }
+            SetShaderValue(fogShader, GetShaderLocation(fogShader, "fogColor"), fc, SHADER_UNIFORM_VEC3);
         }
         // Sole lento dinamico + shadow map morbida (PCF nello shader)
-        float sunAngle = 0.7f + (float)GetTime() * 0.01f;
+        float sunAngle = 0.7f + (autotest ? (float)autotestFrame*(articulatedTour?3.0f:1.0f)/60.0f : (float)GetTime()) * 0.01f;
         Vector3 sunDir = Vector3Normalize(Vector3{ cosf(sunAngle)*0.72f, 0.62f, sinf(sunAngle)*0.55f });
         if (fogSunLoc >= 0) { float sd[3]={sunDir.x,sunDir.y,sunDir.z};
             SetShaderValue(fogShader, fogSunLoc, sd, SHADER_UNIFORM_VEC3); }
-        if (scatterTimeLoc >= 0) { float t=(float)GetTime();
+        if (scatterTimeLoc >= 0) { float t=autotest ? (float)autotestFrame*(articulatedTour?3.0f:1.0f)/60.0f : (float)GetTime();
             SetShaderValue(scatterShader, scatterTimeLoc, &t, SHADER_UNIFORM_FLOAT); }
         if (scatterCameraLoc >= 0) { float cp[3]={player.position.x,player.position.y,player.position.z};
             SetShaderValue(scatterShader, scatterCameraLoc, cp, SHADER_UNIFORM_VEC3); }
@@ -8267,29 +9001,85 @@ int main(int argc, char** argv) {
             SetShaderValue(fogShader, fogShadowEnabledLoc, &en, SHADER_UNIFORM_INT); }
         BeginTextureMode(renderTarget);
             ClearBackground(BLACK); // pulisce anche il depth del render target
-            drawVoidGradient();
+            drawVoidGradient(inDungeon && gDunKind==3);
 
+            // --- Lente occlusione: attiva solo se un raggio camera->player
+            // (piedi/busto/testa) colpisce un solido; forza ammorbidita.
+            {
+                bool occluded = false;
+                const float heights[3] = {0.020f, 0.045f, 0.070f};
+                for (int hi = 0; hi < 3 && !occluded; hi++) {
+                    Vector3 target = {player.position.x, playerVisualY + heights[hi], player.position.z};
+                    Vector3 seg = Vector3Subtract(target, camera.position);
+                    float segLen = Vector3Length(seg);
+                    for (float d = 0.25f; d < segLen - 0.06f && !occluded; d += 0.012f) {
+                        Vector3 q = Vector3Add(camera.position, Vector3Scale(seg, d / segLen));
+                        int vx = (int)floorf(q.x / CUBE_SIZE);
+                        int vy = (int)floorf(q.y / CUBE_SIZE);
+                        int vz = (int)floorf(q.z / CUBE_SIZE);
+                        if (inDungeon) {
+                            uint8_t id = dunGet(vx, vy, vz);
+                            if (id != AIR && id != WATER && id != WATER_DEEP &&
+                                id != CLOUD && id != CLOUD_SOFT && id != WATERFALL) occluded = true;
+                        } else if (isSolid(vx, vy, vz)) occluded = true;
+                    }
+                }
+                float lensTarget = occluded ? 1.0f : 0.0f;
+                float rate = (lensTarget > lensStrength) ? dt / 0.16f : dt / 0.28f;
+                lensStrength += std::clamp(lensTarget - lensStrength, -rate, rate);
+                Vector3 playerCenter = {player.position.x, playerVisualY + PLAYER_CUBE_SIZE, player.position.z};
+                Vector2 sp = GetWorldToScreenEx(playerCenter, camera, 1920, 1080);
+                float centerPx[2] = {sp.x, 1080.0f - sp.y}; // gl_FragCoord: origine basso-sinistra
+                float feet[3] = {player.position.x, playerVisualY, player.position.z};
+                int pass0 = 0;
+                if (fogLensCenterLoc >= 0) SetShaderValue(fogShader, fogLensCenterLoc, centerPx, SHADER_UNIFORM_VEC2);
+                if (fogLensPlayerLoc >= 0) SetShaderValue(fogShader, fogLensPlayerLoc, feet, SHADER_UNIFORM_VEC3);
+                if (fogLensStrengthLoc >= 0) SetShaderValue(fogShader, fogLensStrengthLoc, &lensStrength, SHADER_UNIFORM_FLOAT);
+                if (fogLensPassLoc >= 0) SetShaderValue(fogShader, fogLensPassLoc, &pass0, SHADER_UNIFORM_INT);
+                if (scatterLensCenterLoc >= 0) SetShaderValue(scatterShader, scatterLensCenterLoc, centerPx, SHADER_UNIFORM_VEC2);
+                if (scatterLensPlayerLoc >= 0) SetShaderValue(scatterShader, scatterLensPlayerLoc, feet, SHADER_UNIFORM_VEC3);
+                if (scatterLensStrengthLoc >= 0) SetShaderValue(scatterShader, scatterLensStrengthLoc, &lensStrength, SHADER_UNIFORM_FLOAT);
+                if (scatterLensPassLoc >= 0) SetShaderValue(scatterShader, scatterLensPassLoc, &pass0, SHADER_UNIFORM_INT);
+            }
             BeginMode3D(camera);
+              auto drawScene = [&](bool lensOnly) {
                 // Disegno solo i chunk entro la distanza utile e nel cono di
                 // vista: prima erano tutti (10.400 draw call a chunk 16).
                 if (inDungeon) {
-                    drawnChunksLastFrame = (int)dungeonMeshes.size() + (int)gDunCloudMeshes.size();
-                    drawnVerticesLastFrame = gDunVertices + gDunCloudVertices;
-                    for (const Mesh& m : dungeonMeshes) DrawMesh(m, material, MatrixIdentity());
-                    if (!gDunCloudMeshes.empty()) {
+                    if (!lensOnly) {
+                        drawnChunksLastFrame = (int)dungeonMeshes.size() + (int)gDunCloudMeshes.size();
+                        drawnVerticesLastFrame = gDunVertices + gDunCloudVertices;
+                    }
+                    for (size_t mi = 0; mi < dungeonMeshes.size(); mi++) {
+                        if (lensOnly && mi < gDunMeshBounds.size()) {
+                            const DunMeshBounds& b = gDunMeshBounds[mi];
+                            float qx = std::clamp(player.position.x, b.minX, b.maxX);
+                            float qz = std::clamp(player.position.z, b.minZ, b.maxZ);
+                            float ndx = qx - player.position.x, ndz = qz - player.position.z;
+                            if (ndx * ndx + ndz * ndz > 0.80f * 0.80f) continue;
+                        }
+                        DrawMesh(dungeonMeshes[mi], material, MatrixIdentity());
+                    }
+                    if (!lensOnly && !gDunCloudMeshes.empty()) {
+                        int pass2 = 2;
+                        if (fogLensPassLoc >= 0) SetShaderValue(fogShader, fogLensPassLoc, &pass2, SHADER_UNIFORM_INT);
                         BeginBlendMode(BLEND_ALPHA);
                         rlDisableDepthMask();
                         for (const Mesh& m : gDunCloudMeshes) DrawMesh(m, material, MatrixIdentity());
                         rlEnableDepthMask();
                         EndBlendMode();
+                        int pass0 = 0;
+                        if (fogLensPassLoc >= 0) SetShaderValue(fogShader, fogLensPassLoc, &pass0, SHADER_UNIFORM_INT);
                     }
                 } else {
                     Vector3 camForward = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
                     float chunkWorld = CHUNK_SIZE * CUBE_SIZE;
-                    drawnChunksLastFrame = 0;
-                    drawnVerticesLastFrame = 0;
-                    gMicroDrawnQuads = 0;
-                    gMicroDrawnVertices = 0;
+                    if (!lensOnly) {
+                        drawnChunksLastFrame = 0;
+                        drawnVerticesLastFrame = 0;
+                        gMicroDrawnQuads = 0;
+                        gMicroDrawnVertices = 0;
+                    }
                     for (int cz = 0; cz < CHUNKS_Z; cz++) {
                         for (int cx = 0; cx < CHUNKS_X; cx++) {
                             const Chunk& ch = getChunk(cx, cz);
@@ -8299,6 +9089,11 @@ int main(int argc, char** argv) {
                                 player.position.y,
                                 (cz + 0.5f) * chunkWorld
                             };
+                            if (lensOnly) { // anello lente: solo chunk vicino al player
+                                float ndx = center.x - player.position.x;
+                                float ndz = center.z - player.position.z;
+                                if (ndx * ndx + ndz * ndz > 0.85f * 0.85f) continue;
+                            }
                             Vector3 toChunk = Vector3Subtract(center, camera.position);
                             float dist = Vector3Length(toChunk);
                             if (dist > DRAW_DISTANCE + chunkWorld) continue;
@@ -8311,10 +9106,12 @@ int main(int argc, char** argv) {
                                 cx * chunkWorld, 0.0f, cz * chunkWorld);
                             DrawMesh(ch.mesh, material, transform);
                             for (const Mesh& mm : ch.microMeshes) DrawMesh(mm, material, transform);
-                            drawnChunksLastFrame++;
-                            drawnVerticesLastFrame += ch.vertexCount + ch.microVertexCount;
-                            gMicroDrawnQuads += ch.microQuadCount;
-                            gMicroDrawnVertices += ch.microVertexCount;
+                            if (!lensOnly) {
+                                drawnChunksLastFrame++;
+                                drawnVerticesLastFrame += ch.vertexCount + ch.microVertexCount;
+                                gMicroDrawnQuads += ch.microQuadCount;
+                                gMicroDrawnVertices += ch.microVertexCount;
+                            }
                         }
                     }
                 }
@@ -8322,25 +9119,30 @@ int main(int argc, char** argv) {
                 // Scatter leggero: culling chunk 2,15 unita', LOD+vento in shader
                 if (!inDungeon) {
                     float chunkWorld = CHUNK_SIZE * CUBE_SIZE;
-                    gScatterDrawnInstances = 0; gScatterDrawnVertices = 0;
+                    if (!lensOnly) { gScatterDrawnInstances = 0; gScatterDrawnVertices = 0; }
                     for (int cz=0;cz<CHUNKS_Z;cz++) for(int cx=0;cx<CHUNKS_X;cx++){
                         size_t si=(size_t)cz*CHUNKS_X+cx;
                         if(scatterMeshes[si].vertexCount==0) continue;
                         float dx=(cx+.5f)*chunkWorld-player.position.x;
                         float dz=(cz+.5f)*chunkWorld-player.position.z;
-                        if(dx*dx+dz*dz>2.3f*2.3f) continue;
+                        float rad = lensOnly ? 0.85f : 2.3f;
+                        if(dx*dx+dz*dz>rad*rad) continue;
                         DrawMesh(scatterMeshes[si], scatterMaterial, MatrixIdentity());
-                        gScatterDrawnInstances += scatterChunkInstances[si];
-                        gScatterDrawnVertices += scatterMeshes[si].vertexCount;
+                        if (!lensOnly) {
+                            gScatterDrawnInstances += scatterChunkInstances[si];
+                            gScatterDrawnVertices += scatterMeshes[si].vertexCount;
+                        }
                     }
                 }
                 // Prop piccoli 1/8 vicino, LOD 1/4 lontano: una sola mesh
                 // per chunk secondo distanza, culling oltre SMALL_PROP_DRAW_DIST.
                 if (!inDungeon) {
                     float chunkWorld = CHUNK_SIZE * CUBE_SIZE;
-                    gSmallPropDrawnNearInstances=0; gSmallPropDrawnFarInstances=0;
-                    gSmallPropDrawnNearVertices=0; gSmallPropDrawnFarVertices=0;
-                    gSmallPropDrawnNearQuads=0; gSmallPropDrawnFarQuads=0;
+                    if (!lensOnly) {
+                        gSmallPropDrawnNearInstances=0; gSmallPropDrawnFarInstances=0;
+                        gSmallPropDrawnNearVertices=0; gSmallPropDrawnFarVertices=0;
+                        gSmallPropDrawnNearQuads=0; gSmallPropDrawnFarQuads=0;
+                    }
                     for (int cz=0;cz<CHUNKS_Z;cz++) for(int cx=0;cx<CHUNKS_X;cx++){
                         size_t si=(size_t)cz*CHUNKS_X+cx;
                         const SmallChunkMeshes& sm=smallMeshes[si];
@@ -8348,20 +9150,27 @@ int main(int argc, char** argv) {
                         float dx=(cx+.5f)*chunkWorld-player.position.x;
                         float dz=(cz+.5f)*chunkWorld-player.position.z;
                         float dist=sqrtf(dx*dx+dz*dz);
+                        if(lensOnly && dist>0.85f)continue;
                         if(dist>SMALL_PROP_DRAW_DIST+chunkWorld*0.75f)continue;
                         if(dist<=SMALL_PROP_NEAR_DIST+chunkWorld*0.45f){
                             for(const Mesh&mm:sm.nearMeshes)DrawMesh(mm,scatterMaterial,MatrixIdentity());
-                            gSmallPropDrawnNearInstances+=sm.nearInstances;
-                            gSmallPropDrawnNearVertices+=sm.nearVertices;
-                            gSmallPropDrawnNearQuads+=sm.nearQuads;
+                            if (!lensOnly) {
+                                gSmallPropDrawnNearInstances+=sm.nearInstances;
+                                gSmallPropDrawnNearVertices+=sm.nearVertices;
+                                gSmallPropDrawnNearQuads+=sm.nearQuads;
+                            }
                         }else{
                             for(const Mesh&mm:sm.farMeshes)DrawMesh(mm,scatterMaterial,MatrixIdentity());
-                            gSmallPropDrawnFarInstances+=sm.farInstances;
-                            gSmallPropDrawnFarVertices+=sm.farVertices;
-                            gSmallPropDrawnFarQuads+=sm.farQuads;
+                            if (!lensOnly) {
+                                gSmallPropDrawnFarInstances+=sm.farInstances;
+                                gSmallPropDrawnFarVertices+=sm.farVertices;
+                                gSmallPropDrawnFarQuads+=sm.farQuads;
+                            }
                         }
                     }
                 }
+              };
+              drawScene(false); // pass opaco: la lente scava il nucleo nel foreground
                 // Personaggio: due cubi blu impilati, uno sopra l'altro,
                 // ognuno grande il doppio di un cubo della terra
                 Vector3 bottomCubeCenter = { player.position.x, playerVisualY + PLAYER_CUBE_SIZE * 0.5f, player.position.z };
@@ -8369,6 +9178,21 @@ int main(int argc, char** argv) {
                 DrawCube(bottomCubeCenter, PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, Color{36,92,104,255});
                 DrawCube(topCubeCenter,    PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, Color{196,72,44,255});
                 DrawCubeWires(topCubeCenter, PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, Color{70,34,24,255});
+                // Pass lente: anello foreground con alpha a gradiente sopra
+                // player/sfondo, depth mask off (niente buchi di sorting).
+                if (lensStrength > 0.01f) {
+                    int pass1 = 1;
+                    if (fogLensPassLoc >= 0) SetShaderValue(fogShader, fogLensPassLoc, &pass1, SHADER_UNIFORM_INT);
+                    if (scatterLensPassLoc >= 0) SetShaderValue(scatterShader, scatterLensPassLoc, &pass1, SHADER_UNIFORM_INT);
+                    BeginBlendMode(BLEND_ALPHA);
+                    rlDisableDepthMask();
+                    drawScene(true);
+                    rlEnableDepthMask();
+                    EndBlendMode();
+                    int pass0 = 0;
+                    if (fogLensPassLoc >= 0) SetShaderValue(fogShader, fogLensPassLoc, &pass0, SHADER_UNIFORM_INT);
+                    if (scatterLensPassLoc >= 0) SetShaderValue(scatterShader, scatterLensPassLoc, &pass0, SHADER_UNIFORM_INT);
+                }
             EndMode3D();
 
             // Particelle VFX: quadratini voxel colorati proiettati in 2D sopra la scena 3D
@@ -8383,6 +9207,11 @@ int main(int argc, char** argv) {
             if (inDungeon) {
                 drawDungeonMinimap(player.position);
                 DrawText(TextFormat("%s  Loot: %d", dungeonKindName(gDunKind), dungeonLootCount), 28, 28, 28, Color{255,220,170,255});
+            }
+            if (articulatedTour) {
+                int tw = MeasureText(articulatedCaption, 30);
+                DrawRectangle(960-tw/2-18, 992, tw+36, 52, Color{18,14,28,205});
+                DrawText(articulatedCaption, 960-tw/2, 1004, 30, Color{255,232,190,255});
             }
             if (interactPrompt) {
                 int tw = MeasureText(interactPrompt, 30);
@@ -8401,12 +9230,12 @@ int main(int argc, char** argv) {
 
         if (autotest) {
             autotestFrame++;
-            if (autotestFramesPrefix && autotestFrame > 3 && (autotestFrame % 3) == 0) {
+            if (autotestFramesPrefix && autotestFrame > 3 && ((autotestFrame % 3) == 0 || articulatedTour)) {
                 char framePath[512];
                 snprintf(framePath, sizeof(framePath), "%s%04d.png", autotestFramesPrefix, autotestFrame);
                 TakeScreenshot(framePath);
             }
-            if (autotestFrame >= autotestFrames) {
+            if (autotestFrame >= autotestFrames || articulatedTourFinished) {
                 if (autotestShot) TakeScreenshot(autotestShot);
                 int measured = std::max(1, autotestFrame - 6);
                 double avgMs = autotestFrameMsTotal / (double)measured;
