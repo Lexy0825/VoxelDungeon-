@@ -8411,7 +8411,7 @@ struct GameState {
     bool owned[30][7]={}; int equippedSet=0; int weaponUpgrade=0; int enchant=0; int potions=2;
     int orders[4]={4,0,3,5}; int menu=0; int menuSel=0; // 1 inventario 2 villaggio
     float attackTimer=0, abilityCd=0, rollTimer=0, invuln=0, messageTimer=0, time=0, slowTimer=0;
-    float tempoTimer=9.0f; int tempoPhase=0; float auraTimer=0; int combo=0; float comboTimer=0; // dungeon Tempo + aura gear
+    float tempoTimer=9.0f; int tempoPhase=0; float auraTimer=0; int combo=0; float comboTimer=0; int missionsClaimed=0; // dungeon Tempo + aura gear
     char message[160]=""; std::vector<Enemy> enemies; std::vector<Projectile> projectiles; BossState boss;
     bool objectiveDone=false, playerDead=false, completedRun=false; int kills=0;
     uint32_t rng=12345;
@@ -8462,7 +8462,10 @@ static void resolveOrders(bool insideDungeon){
         bool ok=gameRandf()<0.60f; int mat=gGame.orders[i];
         if(ok){ int qty=(insideDungeon?2+lvl:1+gameRand()%3); gGame.materials[mat]+=qty;
             gameMessage("%s torna con %d %s (liv.%d)",HERO_DEFS[i].name,qty,MATERIAL_NAMES[mat],lvl);
-        } else gameMessage("%s: raccolta fallita (60%% riuscita)",HERO_DEFS[i].name);
+        } else { float ev=gameRandf();
+            if(ev<0.25f){ gGame.gold+=35; gameMessage("%s: mercante incontrato, +35 oro",HERO_DEFS[i].name); }
+            else if(ev<0.45f){ gGame.materials[4]++; gameMessage("%s: segreto trovato, +1 cristallo",HERO_DEFS[i].name); }
+            else gameMessage("%s: raccolta fallita (60%% riuscita)",HERO_DEFS[i].name); }
     }
 }
 static void villageAdvance(bool completed){
@@ -8739,7 +8742,11 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
             else if(s==1){ if(gGame.gold>=100&&gGame.materials[4]>=1){gGame.gold-=100;gGame.materials[4]--;gGame.enchant++;gameMessage("Incantatore: incanto livello %d",gGame.enchant);}else gameMessage("Incanto: 100 oro + 1 cristallo"); }
             else if(s==2){ int sold=0; for(int i=0;i<6;i++){int q=std::max(0,gGame.materials[i]-2);sold+=q*14;gGame.materials[i]-=q;} gGame.gold+=sold; gameMessage("Mercante: venduto per %d oro",sold); }
             else if(s==3){ if(gGame.materials[0]>=2&&gGame.materials[1]>=1){gGame.materials[0]-=2;gGame.materials[1]--;gGame.potions++;gameMessage("Cucina: pozione pronta (%d)",gGame.potions);}else gameMessage("Cucina: 2 funghi + 1 carne"); }
-            else if(s==4){ gameMessage("Bacheca: completa dungeon, elite e Piano Maestro"); }
+            else if(s==4){ int done=(gGame.kills>=25)+(gGame.kills>=100)+(gGame.villageLevel>=3)+(gGame.villageLevel>=6)+(gGame.buildStage>=12)+(gGame.buildStage>=24);
+                if(done>gGame.missionsClaimed){ int reward=(done-gGame.missionsClaimed)*180; gGame.missionsClaimed=done; gGame.gold+=reward;
+                    burstParticles(playerPos,Color{255,214,110,255},50,0.5f,0.012f,1.2f,PART_LOOT);
+                    gameMessage("Bacheca: %d missioni, +%d oro",done,reward); }
+                else gameMessage("Bacheca: kill %d, villaggio Lv%d, cantiere %d/24",gGame.kills,gGame.villageLevel,gGame.buildStage); }
             else if(s==5){ int i=(gGame.active+1)%4; gGame.orders[i]=(gGame.orders[i]+1)%6; gameMessage("Ordine %s: raccogli %s",HERO_DEFS[i].name,ORDER_NAMES[gGame.orders[i]]); }
             else if(s==6){ resolveOrders(false); }
             else { gGame.menu=0; }
