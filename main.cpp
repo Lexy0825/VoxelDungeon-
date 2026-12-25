@@ -8402,7 +8402,7 @@ struct GameState {
     bool owned[30][7]={}; int equippedSet=0; int weaponUpgrade=0; int enchant=0; int potions=2;
     int orders[4]={4,0,3,5}; int menu=0; int menuSel=0; // 1 inventario 2 villaggio
     float attackTimer=0, abilityCd=0, rollTimer=0, invuln=0, messageTimer=0, time=0, slowTimer=0;
-    float tempoTimer=9.0f; int tempoPhase=0; float auraTimer=0; // dungeon Tempo + aura gear
+    float tempoTimer=9.0f; int tempoPhase=0; float auraTimer=0; int combo=0; float comboTimer=0; // dungeon Tempo + aura gear
     char message[160]=""; std::vector<Enemy> enemies; std::vector<Projectile> projectiles; BossState boss;
     bool objectiveDone=false, playerDead=false, completedRun=false; int kills=0;
     uint32_t rng=12345;
@@ -8650,14 +8650,17 @@ static void playerAttack(Vector3 playerPos,float yaw,bool ability){
       burstParticles(c,ability?Color{150,220,255,255}:Color{255,240,200,255},ability?34:12,0.45f,0.010f,0.4f,PART_TRAIL);
       if(ability) ringParticles(playerPos,Color{150,220,255,255},28,0.10f,0.012f); } if(ability)gGame.abilityCd=gGame.active==2?2.8f:(gGame.active==3?1.8f:2.2f);
     Vector3 fwd={sinf(yaw),0,-cosf(yaw)}; float range=ability?0.34f:0.20f;
-    float dmg=heroAtk(gGame.active)*(ability?1.9f:1.0f);
+    { float best=0.42f; for(auto&e:gGame.enemies){ if(!e.alive)continue;
+        float dx=e.pos.x-playerPos.x,dz=e.pos.z-playerPos.z,d=hypotf(dx,dz);
+        if(d<best&&d>0.001f){best=d;fwd={dx/d,0,dz/d};} } } // aim assist controller
+    float dmg=heroAtk(gGame.active)*(ability?1.9f:1.0f)*(1.0f+std::min(30,gGame.combo)*0.01f);
     float d,df,s,crit,mag; gearTotals(d,df,s,crit,mag);
     if(gameRandf()*100.0f<crit) dmg*=1.7f;
     for(auto&e:gGame.enemies){ if(!e.alive)continue; Vector3 to={e.pos.x-playerPos.x,0,e.pos.z-playerPos.z}; float dist=sqrtf(to.x*to.x+to.z*to.z);
         if(dist<range&&(ability||(to.x*fwd.x+to.z*fwd.z)>-0.02f)){ e.hp-=dmg;
             burstParticles(e.pos,Color{238,232,214,255},ability?26:14,0.55f,0.012f,0.55f);
             burstParticles(e.pos,Color{255,196,64,255},ability?12:6,0.4f,0.010f,0.45f,PART_SPARK);
-            spawnDamageNumber(e.pos,dmg,dmg>heroAtk(gGame.active)*1.4f);
+            spawnDamageNumber(e.pos,dmg,dmg>heroAtk(gGame.active)*1.4f); gGame.combo++; gGame.comboTimer=2.6f;
             gHitStop=std::max(gHitStop,ability?0.055f:0.03f); gShake=std::max(gShake,ability?0.5f:0.25f);
             if(e.hp<=0){e.alive=false;gGame.kills++;
             burstParticles(e.pos,Color{220,214,196,255},42,0.8f,0.014f,0.9f);
@@ -8680,7 +8683,7 @@ static void playerAttack(Vector3 playerPos,float yaw,bool ability){
             gGame.runGold+=600; gameMessage("Piano Maestro: SET COMPLETO %s garantito!",GEAR_SETS[set].name); } } }
 }
 static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool nearVillage,bool autotest){
-    gGame.time+=dt; gGame.attackTimer=std::max(0.0f,gGame.attackTimer-dt); gGame.abilityCd=std::max(0.0f,gGame.abilityCd-dt);
+    gGame.time+=dt; gGame.attackTimer=std::max(0.0f,gGame.attackTimer-dt); gGame.comboTimer-=dt; if(gGame.comboTimer<=0)gGame.combo=0; gGame.abilityCd=std::max(0.0f,gGame.abilityCd-dt);
     gGame.rollTimer=std::max(0.0f,gGame.rollTimer-dt); gGame.invuln=std::max(0.0f,gGame.invuln-dt); gGame.messageTimer=std::max(0.0f,gGame.messageTimer-dt); gGame.slowTimer=std::max(0.0f,gGame.slowTimer-dt); gGame.villageClock+=dt;
     // Aura gear: set completo/incanto = particelle orbitanti colore set
     gGame.auraTimer-=dt;
@@ -9722,6 +9725,11 @@ static void drawGameUI(bool inDungeon,bool nearVillage){
         DrawRectangle(560,132,800,14,Color{50,24,34,255});DrawRectangle(560,132,(int)(800*std::clamp(gGame.boss.hp/gGame.boss.maxHp,0.0f,1.0f)),14,Color{235,60,60,255});
         for(int i=1;i<3;i++)DrawRectangle(560+i*266,128,3,22,WHITE); }
     if(gGame.messageTimer>0){int tw=MeasureText(gGame.message,26);uiPanel(960-tw/2-18,850,tw+36,48);DrawText(gGame.message,960-tw/2,861,26,Color{255,238,200,255});}
+    if(gGame.combo>=3){ const char* ct=TextFormat("COMBO x%d",gGame.combo);
+        DrawText(ct,1860-MeasureText(ct,34),120,34,gGame.combo>=15?Color{255,196,64,255}:WHITE); }
+    if(hs.hp/maxHp<0.30f){ unsigned char va=(unsigned char)(90+60*sinf(gGame.time*6));
+        DrawRectangle(0,0,1920,26,Color{180,30,40,va}); DrawRectangle(0,1054,1920,26,Color{180,30,40,va});
+        DrawRectangle(0,0,26,1080,Color{180,30,40,va}); DrawRectangle(1894,0,26,1080,Color{180,30,40,va}); }
     if(gGame.menu==1){ uiPanel(330,60,1260,920); DrawText("SET 30 x 7 = 210 prop  (Tab chiudi, Invio equipaggia)",380,82,32,Color{255,224,150,255});
         for(int i=0;i<30;i++){int col=i/15,row=i%15,x=380+col*610,y=132+row*48;const GearSetDef&g=GEAR_SETS[i];
             if(i==gGame.menuSel)DrawRectangle(x-10,y-5,580,44,Color{72,52,110,255});
