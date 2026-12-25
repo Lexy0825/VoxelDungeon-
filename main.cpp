@@ -78,7 +78,7 @@ constexpr int   SMALL_PROP_LOD_DIV    = 4;      // LOD lontano prop piccoli: 1/4
 constexpr int   MAX_SMALL_PROP_INSTANCES = 6500; // budget istanze dettaglio contestuali
 constexpr float SMALL_PROP_NEAR_DIST  = 1.38f;  // entro: mesh 1/8; oltre: LOD 1/4
 constexpr float SMALL_PROP_DRAW_DIST  = 2.30f;  // culling chunk prop piccoli/scatter
-constexpr int   MAX_PARTICLES         = 800;    // particelle dinamiche attive massime
+constexpr int   MAX_PARTICLES         = 2400;    // particelle dinamiche attive massime
 constexpr int   MAX_FAKE_LIGHTS       = 16;     // luci finte massime nello shader
 constexpr bool  ENABLE_VFX            = true; // particelle 2D: scintillio/confetti in movimento   // particelle e blob shadow attivi
 constexpr bool  ENABLE_DEBUG_ZONE_COLORS = false; // false = colori artistici, F1 per i colori tecnici
@@ -1945,7 +1945,8 @@ static Color terrainArtColor(int x, int y, int z, uint8_t id) {
 enum LightKind : uint8_t { LIGHT_LANTERN = 0, LIGHT_CRYSTAL_CYAN = 1, LIGHT_CRYSTAL_PURPLE = 2,
                            LIGHT_LAVA = 3, LIGHT_PORTAL = 4, LIGHT_WINDOW = 5, LIGHT_ALTAR = 6 };
 enum ParticleKind : uint8_t { PART_FIREFLY = 0, PART_LEAF = 1, PART_DUST = 2, PART_SMOKE = 3,
-                              PART_SPARK = 4, PART_PORTAL = 5, PART_EMBER = 6, PART_SPLASH = 7 };
+                              PART_SPARK = 4, PART_PORTAL = 5, PART_EMBER = 6, PART_SPLASH = 7,
+                              PART_BURST = 8, PART_TRAIL = 9, PART_HEAL = 10, PART_LOOT = 11, PART_RAIN = 12, PART_SNOW = 13 };
 
 // Sorgente di luce finta: colore, raggio in unita' mondo, intensita', flicker
 struct LightSource {
@@ -5293,9 +5294,38 @@ static bool spawnParticle(uint8_t kind, Vector3 pos, Vector3 vel, Color color, f
     return false;
 }
 
+// --- Game feel notte: burst, numeri danno, hitstop, shake (Minecraft Dungeons) ---
+static float gHitStop = 0.0f;   // secondi di quasi-freeze sugli impatti
+static float gShake = 0.0f;     // ampiezza shake camera, decade da sola
+struct DmgNum { Vector3 pos; int value; float life; bool crit; bool active; };
+static DmgNum gDmgNums[48] = {};
+static void spawnDamageNumber(Vector3 pos, float dmg, bool crit){
+    for(auto& d: gDmgNums) if(!d.active){ d.pos={pos.x,pos.y+0.16f,pos.z}; d.value=(int)std::max(1.0f,dmg);
+        d.life=0.85f; d.crit=crit; d.active=true; return; }
+}
+static void burstParticles(Vector3 pos, Color color, int count, float speed, float size, float life, uint8_t kind=PART_BURST){
+    for(int i=0;i<count;i++){ float a=gVfxRng.range(0,6.2831853f), up=gVfxRng.range(0.2f,1.0f);
+        Vector3 v={cosf(a)*speed*gVfxRng.range(0.3f,1.0f), up*speed*0.9f, sinf(a)*speed*gVfxRng.range(0.3f,1.0f)};
+        spawnParticle(kind,{pos.x+gVfxRng.range(-0.02f,0.02f),pos.y+gVfxRng.range(0,0.06f),pos.z+gVfxRng.range(-0.02f,0.02f)},
+                      v,color,size*gVfxRng.range(0.7f,1.5f),life*gVfxRng.range(0.6f,1.2f)); }
+}
+static void ringParticles(Vector3 pos, Color color, int count, float radius, float size){
+    for(int i=0;i<count;i++){ float a=6.2831853f*i/count;
+        spawnParticle(PART_TRAIL,{pos.x+cosf(a)*radius,pos.y+0.02f,pos.z+sinf(a)*radius},
+                      {cosf(a)*0.22f,0.05f,sinf(a)*0.22f},color,size,0.55f); }
+}
+
 // Aggiorna le particelle attive e genera quelle nuove da emettitori e ambiente
 static void updateParticles(float dt, Vector3 playerPos, uint8_t playerBiome, bool onPath, bool moving) {
     float time = (float)GetTime();
+    for(auto& d: gDmgNums) if(d.active){ d.life-=dt; d.pos.y+=0.22f*dt; if(d.life<=0)d.active=false; }
+    // Meteo denso: pioggia/neve/polline attorno al player (tante particelle)
+    if(gEnv.weather==1) for(int i=0;i<7;i++)
+        spawnParticle(PART_RAIN,{playerPos.x+gVfxRng.range(-2.4f,2.4f),playerPos.y+gVfxRng.range(0.8f,1.6f),playerPos.z+gVfxRng.range(-2.4f,2.4f)},
+                      {0,0,0},Color{150,190,240,255},0.008f,gVfxRng.range(0.5f,0.9f));
+    if(gEnv.weather==2) for(int i=0;i<4;i++)
+        spawnParticle(PART_SNOW,{playerPos.x+gVfxRng.range(-2.2f,2.2f),playerPos.y+gVfxRng.range(0.7f,1.5f),playerPos.z+gVfxRng.range(-2.2f,2.2f)},
+                      {0,0,0},Color{245,248,255,255},0.010f,gVfxRng.range(2.0f,3.6f));
     float maxD2 = 26.0f * 26.0f;
     for (int i = 0; i < MAX_PARTICLES; i++) {
         Particle& p = gParticles[i];
@@ -5344,6 +5374,22 @@ static void updateParticles(float dt, Vector3 playerPos, uint8_t playerBiome, bo
                 p.pos.z += p.vel.z * dt;
                 p.alpha = fade;
                 break;
+            case PART_BURST: // frammento voxel da impatto: gravita' + attrito
+                p.vel.y -= 3.2f * dt; p.vel.x *= (1.0f-2.2f*dt); p.vel.z *= (1.0f-2.2f*dt);
+                p.pos.x += p.vel.x*dt; p.pos.y += p.vel.y*dt; p.pos.z += p.vel.z*dt;
+                p.alpha = fade; break;
+            case PART_TRAIL: // scia/onda: si espande e svanisce
+                p.pos.x += p.vel.x*dt; p.pos.y += p.vel.y*dt; p.pos.z += p.vel.z*dt;
+                p.size += 0.02f*dt; p.alpha = 0.85f*fade; break;
+            case PART_HEAL: case PART_LOOT: // sale a spirale
+                p.pos.y += 0.30f*dt; p.pos.x += sinf(time*4.0f+p.seed)*0.12f*dt; p.pos.z += cosf(time*4.0f+p.seed)*0.12f*dt;
+                p.alpha = fade; break;
+            case PART_RAIN: // pioggia veloce inclinata dal vento
+                p.pos.y -= 2.6f*dt; p.pos.x += cosf(gEnv.windAngle)*0.35f*dt; p.pos.z += sinf(gEnv.windAngle)*0.35f*dt;
+                p.alpha = 0.75f*fade; break;
+            case PART_SNOW: // neve lenta ondeggiata
+                p.pos.y -= 0.28f*dt; p.pos.x += sinf(time*1.6f+p.seed)*0.14f*dt + cosf(gEnv.windAngle)*0.08f*dt;
+                p.pos.z += cosf(time*1.3f+p.seed)*0.12f*dt; p.alpha = 0.95f*fade; break;
             default: // PART_SPLASH: goccia che cade
                 p.vel.y -= 5.0f * dt;
                 p.pos.x += p.vel.x * dt; p.pos.y += p.vel.y * dt; p.pos.z += p.vel.z * dt;
@@ -5382,9 +5428,9 @@ static void updateParticles(float dt, Vector3 playerPos, uint8_t playerBiome, bo
     }
     // Spawn ambientale cadenzato (0.08 s): lucciole, foglie, polvere
     gAmbientTimer += dt;
-    if (gAmbientTimer < 0.08f) return;
+    if (gAmbientTimer < 0.045f) return;
     gAmbientTimer = 0.0f;
-    if ((playerBiome == BIOME_MEADOW || playerBiome == BIOME_FOREST || playerBiome == BIOME_PORTAL) && gVfxRng.f() < 0.42f) {
+    if ((playerBiome == BIOME_MEADOW || playerBiome == BIOME_FOREST || playerBiome == BIOME_PORTAL) && gVfxRng.f() < 0.75f) {
         float a = gVfxRng.range(0.0f, 6.2831853f), r = gVfxRng.range(0.8f, 2.6f);
         Vector3 p = { playerPos.x + cosf(a) * r, playerPos.y + gVfxRng.range(0.18f, 0.9f), playerPos.z + sinf(a) * r };
         spawnParticle(PART_FIREFLY, p, Vector3{ gVfxRng.range(-0.08f, 0.08f), gVfxRng.range(0.02f, 0.08f), gVfxRng.range(-0.08f, 0.08f) },
@@ -5427,7 +5473,7 @@ static void drawParticles(Vector3 playerPos, Camera3D camera) {
         Vector2 st = GetWorldToScreen(topWorld, camera);
         float side = fabsf(sc.y - st.y); // lato apparente in pixel
         if (side < 1.6f) side = 1.6f;    // minimo visibile
-        if (side > 56.0f) side = 56.0f;  // massimo: mai un blocco gigante
+        if (side > 30.0f) side = 30.0f;  // massimo: mai un blocco gigante
         // Salta le particelle proiettate fuori schermo (dietro la camera o ai bordi)
         if (sc.x < -70.0f || sc.x > (float)GetScreenWidth() + 70.0f ||
             sc.y < -70.0f || sc.y > (float)GetScreenHeight() + 70.0f) continue;
@@ -5444,6 +5490,20 @@ static void drawParticles(Vector3 playerPos, Camera3D camera) {
         float ins = std::max(1.0f, side * 0.22f);
         DrawRectangleRec(Rectangle{ x, y, side - ins, ins }, light);
         DrawRectangleRec(Rectangle{ x, y, ins, side - ins }, light);
+    }
+}
+
+// Numeri danno flottanti (disegnati dopo le particelle, stessa camera)
+// (chiamata da drawParticles tramite coda: vedi drawDamageNumbers)
+static void drawDamageNumbers(Camera3D camera){
+    for(auto& d: gDmgNums){ if(!d.active) continue;
+        Vector2 sc=GetWorldToScreen(d.pos,camera);
+        if(sc.x<-60||sc.x>GetScreenWidth()+60||sc.y<-60||sc.y>GetScreenHeight()+60) continue;
+        char buf[16]; snprintf(buf,sizeof(buf),"%d",d.value);
+        int fs=d.crit?30:21; int tw=MeasureText(buf,fs);
+        unsigned char a=(unsigned char)(255*std::clamp(d.life/0.85f,0.0f,1.0f));
+        DrawText(buf,(int)sc.x-tw/2+2,(int)sc.y+2,fs,Color{10,6,18,a});
+        DrawText(buf,(int)sc.x-tw/2,(int)sc.y,fs,d.crit?Color{255,196,64,a}:Color{255,244,220,a});
     }
 }
 
@@ -8327,7 +8387,7 @@ static const BossDef BOSS_DEFS[25] = {
 static const char* BOSS_PATTERN_NAMES[6]={"attacco ad area","onde radiali","carica ancestrale","evoca scheletri","raggi di luce","rallenta il tempo"};
 struct BossState { bool active=false, alive=false; Vector3 pos; float hp=1,maxHp=1,cooldown=0,telegraph=0,phase=0;
     int type=0, defIdx=0, pattern=0, weakness=0; const char* name=""; const char* title="";
-    float scale=1.0f, dmgMul=1.0f, speedMul=1.0f, chargeTimer=0; Vector3 chargeDir={0,0,0}; };
+    float scale=1.0f, dmgMul=1.0f, speedMul=1.0f, chargeTimer=0; int lastPhase=-1; float auraTimer=0; Vector3 chargeDir={0,0,0}; };
 struct GameState {
     HeroState heroes[4]; int active=0;
     int dungeonLevel[5]={1,1,1,1,1}; int currentKind=0; bool master=false; int masterTier=0;
@@ -8575,20 +8635,40 @@ static bool gameButton(int b){ return IsGamepadAvailable(0)&&IsGamepadButtonPres
 static void damagePlayer(float dmg){
     if(gGame.invuln>0||gGame.rollTimer>0) return;
     float mitigated=std::max(1.0f,dmg-heroDef(gGame.active)*0.22f);
-    gGame.heroes[gGame.active].hp-=mitigated; gGame.invuln=0.45f;
+    gGame.heroes[gGame.active].hp-=mitigated; gGame.invuln=0.45f; gShake=std::max(gShake,0.55f);
     if(gGame.heroes[gGame.active].hp<=0){ gGame.heroes[gGame.active].hp=0; gGame.playerDead=true; }
 }
 static void playerAttack(Vector3 playerPos,float yaw,bool ability){
-    gGame.attackTimer=0.32f; if(ability)gGame.abilityCd=gGame.active==2?2.8f:(gGame.active==3?1.8f:2.2f);
+    gGame.attackTimer=0.32f;
+    { Vector3 f={sinf(yaw),0,-cosf(yaw)}; Vector3 c={playerPos.x+f.x*0.14f,playerPos.y+0.09f,playerPos.z+f.z*0.14f};
+      burstParticles(c,ability?Color{150,220,255,255}:Color{255,240,200,255},ability?34:12,0.45f,0.010f,0.4f,PART_TRAIL);
+      if(ability) ringParticles(playerPos,Color{150,220,255,255},28,0.10f,0.012f); } if(ability)gGame.abilityCd=gGame.active==2?2.8f:(gGame.active==3?1.8f:2.2f);
     Vector3 fwd={sinf(yaw),0,-cosf(yaw)}; float range=ability?0.34f:0.20f;
     float dmg=heroAtk(gGame.active)*(ability?1.9f:1.0f);
     float d,df,s,crit,mag; gearTotals(d,df,s,crit,mag);
     if(gameRandf()*100.0f<crit) dmg*=1.7f;
     for(auto&e:gGame.enemies){ if(!e.alive)continue; Vector3 to={e.pos.x-playerPos.x,0,e.pos.z-playerPos.z}; float dist=sqrtf(to.x*to.x+to.z*to.z);
-        if(dist<range&&(ability||(to.x*fwd.x+to.z*fwd.z)>-0.02f)){ e.hp-=dmg; if(e.hp<=0){e.alive=false;gGame.kills++;gGame.runGold+=e.elite?90:18;gGame.runMaterials[gameRand()%6]+=e.elite?3:1;
+        if(dist<range&&(ability||(to.x*fwd.x+to.z*fwd.z)>-0.02f)){ e.hp-=dmg;
+            burstParticles(e.pos,Color{238,232,214,255},ability?26:14,0.55f,0.012f,0.55f);
+            burstParticles(e.pos,Color{255,196,64,255},ability?12:6,0.4f,0.010f,0.45f,PART_SPARK);
+            spawnDamageNumber(e.pos,dmg,dmg>heroAtk(gGame.active)*1.4f);
+            gHitStop=std::max(gHitStop,ability?0.055f:0.03f); gShake=std::max(gShake,ability?0.5f:0.25f);
+            if(e.hp<=0){e.alive=false;gGame.kills++;
+            burstParticles(e.pos,Color{220,214,196,255},42,0.8f,0.014f,0.9f);
+            ringParticles(e.pos,Color{255,214,110,255},18,0.05f,0.011f);
+            burstParticles(e.pos,Color{255,214,80,255},16,0.35f,0.011f,1.1f,PART_LOOT);gGame.runGold+=e.elite?90:18;gGame.runMaterials[gameRand()%6]+=e.elite?3:1;
             if(e.elite)awardGearPiece((gGame.currentKind*5+gGame.dungeonLevel[gGame.currentKind])%30,gameRand()%7,true);} } }
     if(gGame.boss.active&&gGame.boss.alive){ float dist=hypotf(gGame.boss.pos.x-playerPos.x,gGame.boss.pos.z-playerPos.z);
-        if(dist<range+0.24f*gGame.boss.scale){ float bdmg=dmg*(gGame.active==gGame.boss.weakness?1.38f:1.0f); gGame.boss.hp-=bdmg; if(gGame.boss.hp<=0){ gGame.boss.alive=false; gGame.objectiveDone=true;
+            if(dist<range+0.24f*gGame.boss.scale){ float bdmg=dmg*(gGame.active==gGame.boss.weakness?1.38f:1.0f); gGame.boss.hp-=bdmg;
+            Vector3 bp={gGame.boss.pos.x,gGame.boss.pos.y+0.18f*gGame.boss.scale,gGame.boss.pos.z};
+            burstParticles(bp,Color{196,150,255,255},30,0.7f,0.014f,0.7f);
+            spawnDamageNumber(bp,bdmg,gGame.active==gGame.boss.weakness);
+            gHitStop=std::max(gHitStop,0.06f); gShake=std::max(gShake,0.7f);
+            if(gGame.boss.hp<=0){ gGame.boss.alive=false; gGame.objectiveDone=true;
+            burstParticles(bp,Color{255,230,160,255},160,1.2f,0.016f,1.6f);
+            ringParticles(gGame.boss.pos,Color{255,214,110,255},48,0.12f,0.014f);
+            burstParticles(bp,Color{255,214,80,255},70,0.6f,0.013f,1.8f,PART_LOOT);
+            gShake=1.6f; gHitStop=0.14f;
             int set=(gGame.currentKind*5+std::max(0,gGame.masterTier-1))%30;
             for(int i=0;i<7;i++)gGame.runGear.push_back({set,i});
             gGame.runGold+=600; gameMessage("Piano Maestro: SET COMPLETO %s garantito!",GEAR_SETS[set].name); } } }
@@ -8635,7 +8715,7 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
     if(IsKeyPressed(KEY_J)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_LEFT)) playerAttack(playerPos,yaw,false);
     if((IsKeyPressed(KEY_L)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_UP)||gameButton(GAMEPAD_BUTTON_RIGHT_TRIGGER_2))&&gGame.abilityCd<=0) playerAttack(playerPos,yaw,true);
     if(IsKeyPressed(KEY_K)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT)||gameButton(GAMEPAD_BUTTON_LEFT_TRIGGER_2)) gGame.rollTimer=0.32f;
-    if((IsKeyPressed(KEY_H)||gameButton(GAMEPAD_BUTTON_LEFT_FACE_RIGHT))&&gGame.potions>0){gGame.potions--;gGame.heroes[gGame.active].hp=std::min(HERO_DEFS[gGame.active].hp+(gGame.heroes[gGame.active].level-1)*12,gGame.heroes[gGame.active].hp+45);gameMessage("Pozione usata");}
+    if((IsKeyPressed(KEY_H)||gameButton(GAMEPAD_BUTTON_LEFT_FACE_RIGHT))&&gGame.potions>0){gGame.potions--;gGame.heroes[gGame.active].hp=std::min(HERO_DEFS[gGame.active].hp+(gGame.heroes[gGame.active].level-1)*12,gGame.heroes[gGame.active].hp+45);gameMessage("Pozione usata"); burstParticles(playerPos,Color{120,255,150,255},36,0.3f,0.011f,1.0f,PART_HEAL);}
     if(!inDungeon) return;
     for(auto&e:gGame.enemies){ if(!e.alive)continue; e.cooldown-=dt; e.shotCd-=dt; e.pathTimer-=dt;
         float dx=playerPos.x-e.pos.x,dz=playerPos.z-e.pos.z,dist=hypotf(dx,dz);
@@ -8678,6 +8758,7 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
             moveActorWalkable(e.pos,vx*step,vz*step); } }
     for(auto&pr:gGame.projectiles){ if(!pr.alive)continue; pr.life-=dt;
         pr.pos.x+=pr.vel.x*dt; pr.pos.z+=pr.vel.z*dt;
+        spawnParticle(PART_TRAIL,pr.pos,{0,0.02f,0},pr.color,0.010f,0.32f);
         if(pr.life<=0||!dungeonWalkableWorld(pr.pos.x,pr.pos.z))pr.alive=false;
         else if(hypotf(pr.pos.x-playerPos.x,pr.pos.z-playerPos.z)<PLAYER_RADIUS+0.018f){damagePlayer(pr.dmg);pr.alive=false;} }
     gGame.projectiles.erase(std::remove_if(gGame.projectiles.begin(),gGame.projectiles.end(),
@@ -8714,6 +8795,21 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
             moveActorWalkable(b.pos,dx/dist*sp*dt,dz/dist*sp*dt); }
         if(b.cooldown<=0&&dist<0.85f&&b.chargeTimer<=0){b.cooldown=b.phase==2?1.9f:(b.phase==1?2.5f:3.1f);b.telegraph=0.85f;
             gameMessage("%s: %s! Debolezza %s",b.name,BOSS_PATTERN_NAMES[b.pattern],HERO_DEFS[b.weakness].name);} }
+    if(gGame.boss.active&&gGame.boss.alive){ BossState&bb=gGame.boss;
+        int ph=bb.hp<bb.maxHp*0.33f?2:(bb.hp<bb.maxHp*0.66f?1:0); bb.phase=ph;
+        if(bb.lastPhase>=0&&ph>bb.lastPhase){ gameMessage("%s entra in fase %d!",bb.name,ph+1);
+            Vector3 bp={bb.pos.x,bb.pos.y+0.22f*bb.scale,bb.pos.z};
+            burstParticles(bp,BOSS_DEFS[bb.defIdx].glow,90,0.9f,0.014f,1.2f);
+            ringParticles(bb.pos,BOSS_DEFS[bb.defIdx].accent,36,0.14f,0.013f);
+            gShake=std::max(gShake,0.9f); gHitStop=std::max(gHitStop,0.08f); }
+        bb.lastPhase=ph;
+        bb.auraTimer-=dt;
+        if(bb.auraTimer<=0){ bb.auraTimer=0.06f;
+            float a=gameRandf()*6.2831853f, rr=0.16f*bb.scale;
+            spawnParticle(PART_TRAIL,{bb.pos.x+cosf(a)*rr,bb.pos.y+gameRandf()*0.30f*bb.scale,bb.pos.z+sinf(a)*rr},
+                          {0,0.10f,0},BOSS_DEFS[bb.defIdx].glow,0.011f,0.9f);
+            if(ph==2) spawnParticle(PART_EMBER,{bb.pos.x+gameRandf()*0.2f-0.1f,bb.pos.y+0.05f,bb.pos.z+gameRandf()*0.2f-0.1f},
+                          {0,0.22f,0},Color{255,90,60,255},0.010f,1.0f); } }
     resolveActorSeparation(playerPos);
     for(auto&e:gGame.enemies){ if(!e.alive)continue;
         float dist=hypotf(playerPos.x-e.pos.x,playerPos.z-e.pos.z);
@@ -9174,6 +9270,35 @@ static void drawBoss(float time){
         float x=cosf(a)*(8.6f+b.phase)*s,z=sinf(a)*(8.6f+b.phase)*s,y=(8.6f+sinf(time*2+i)*1.4f)*s;
         voxBox(p,x,y,z,.85f*s,.85f*s,.85f*s,WHITE);
         voxBox(p,x,y,z+0.55f*s,.42f*s,.42f*s,.3f*s,b.phase==2?Color{255,45,45,255}:glow);}
+    // Firma unica per boss: categoria (defIdx/5) + tier (defIdx%5)
+    { int kind=b.defIdx/5, tier=b.defIdx%5;
+      // Corona crescente col tier: punte = tier+2
+      for(int i=0;i<tier+2;i++){ float x=(i-(tier+1)*0.5f)*1.15f;
+          voxBox(p,x*s,14.1f*s,0.6f*s,0.62f*s,(1.1f+tier*0.28f)*s,0.62f*s,i%2?GOLD:glow); }
+      if(kind==0){ // sotterraneo: cristalli sulle spalle/schiena
+          for(int side=-1;side<=1;side+=2)for(int i=0;i<3+tier;i++)
+              voxBox(p,side*(3.4f+i*0.8f)*s,(9.6f+i*0.9f)*s,-2.3f*s,0.8f*s,(2.2f+i*0.5f)*s,0.8f*s,i%2?glow:acc);
+      } else if(kind==1){ // forestale: rami, foglie, fiori, radici
+          for(int side=-1;side<=1;side+=2)for(int i=0;i<4;i++){
+              voxBox(p,side*(2.6f+i*1.15f)*s,(12.6f+i*0.75f)*s,-0.8f*s,1.5f*s,0.55f*s,0.55f*s,Color{96,66,40,255});
+              voxBox(p,side*(3.2f+i*1.15f)*s,(13.2f+i*0.75f)*s,-0.8f*s,1.15f*s,1.15f*s,1.15f*s,i%2?Color{86,160,74,255}:Color{240,160,190,255}); }
+          for(int i=-2;i<=2;i++)voxBox(p,i*1.7f*s,0.5f*s,2.6f*s,0.7f*s,1.0f*s,0.7f*s,Color{96,66,40,255});
+      } else if(kind==2){ // montano: corna roccia, braci, placche
+          for(int side=-1;side<=1;side+=2)for(int i=0;i<4;i++)
+              voxBox(p,side*(2.2f+i*0.95f)*s,(12.2f+i*0.85f)*s,0,0.85f*s,1.15f*s,0.85f*s,i==3?Color{255,130,44,255}:dark);
+          for(int i=-2;i<=2;i++)voxBox(p,i*1.55f*s,4.6f*s,2.25f*s,1.15f*s,1.5f*s,0.4f*s,i%2?dark:acc);
+      } else if(kind==3){ // void: frammenti orbitanti + occhi extra
+          for(int i=0;i<8+tier*2;i++){ float a=time*1.15f+i*6.28318f/(8+tier*2);
+              voxBox(p,cosf(a)*11.5f*s,(7.5f+sinf(time*2.2f+i)*2.2f)*s,sinf(a)*11.5f*s,0.9f*s,1.5f*s,0.5f*s,i%2?glow:acc); }
+      } else { // Tempo: clessidra petto, ingranaggi, sabbia che cade
+          voxBox(p,0,8.9f*s,2.45f*s,1.9f*s,0.55f*s,0.45f*s,GOLD);
+          voxBox(p,0,6.1f*s,2.45f*s,1.9f*s,0.55f*s,0.45f*s,GOLD);
+          voxBox(p,0,7.5f*s,2.45f*s,0.55f*s,2.6f*s,0.4f*s,Color{240,226,196,255});
+          voxBox(p,0,6.75f*s,2.6f*s,1.15f*s,0.8f*s,0.35f*s,Color{214,170,84,255});
+          for(int side=-1;side<=1;side+=2){ float a=time*(side>0?1.4f:-1.4f);
+              for(int i=0;i<8;i++){ float aa=a+i*0.785f;
+                  voxBox(p,(side*7.6f+cosf(aa)*1.9f)*s,(9.2f+sinf(aa)*1.9f)*s,-1.6f*s,0.72f*s,0.72f*s,0.5f*s,i%2?GOLD:acc); } }
+      } }
     if(b.phase==2){ voxBox(p,0,15.0f*s,0,1.7f*s,1.7f*s,1.7f*s,Color{255,60,50,255});
         eyeRing(0,8.2f,-2.6f,8.8f,0.25f,Color{255,70,60,255}); }
 }
@@ -10123,6 +10248,8 @@ int main(int argc, char** argv) {
     auto autotestLastTick = std::chrono::high_resolution_clock::now();
     while (!WindowShouldClose()) {
         float dt = GetFrameTime(); // tempo trascorso dall'ultimo frame (secondi)
+        if(gHitStop>0){ gHitStop-=dt; dt*=0.12f; } // hitstop Minecraft Dungeons
+        gShake=std::max(0.0f,gShake-dt*3.2f);
         if (autotest) {
             auto nowTick = std::chrono::high_resolution_clock::now();
             double frameMs = std::chrono::duration<double, std::milli>(nowTick - autotestLastTick).count();
@@ -10267,6 +10394,7 @@ int main(int argc, char** argv) {
                 if(autotestFrame==190){gGame.active=(gGame.active+1)%4;gameMessage("Switch Piano Maestro: %s",HERO_DEFS[gGame.active].name);}
                 if(autotestFrame==250&&gGame.boss.active){gGame.boss.hp=gGame.boss.maxHp*0.25f;}
             }
+            if(autotest&&autotestView&&strncmp(autotestView,"demo",4)==0&&inDungeon&&(autotestFrame==30||autotestFrame==36)) playerAttack(player.position,player.yaw,autotestFrame==36);
             updateGame(dt,player.position,player.yaw,inDungeon,nearVillage,autotest);
             if(gGame.menu!=0){leftX=0;leftY=0;rightX=0;}
             if(gGame.playerDead){ gGame.playerDead=false; finishDungeonRun(false,true,autotest); dungeonLootCount=0; inDungeon=false; player.position=surfaceReturnPos; player.velocity={0,0}; smoothedTarget=player.position; playerVisualY=player.position.y; }
@@ -10656,6 +10784,8 @@ int main(int argc, char** argv) {
             smoothedTarget.z + cosf(cameraYaw) * cosPitch * cameraDistance
         };
         camera.target = smoothedTarget;
+        if(gShake>0.01f){ float t=(float)GetTime()*47.0f; float a=gShake*0.012f;
+            camera.position.x+=sinf(t)*a; camera.position.y+=cosf(t*1.31f)*a*0.7f; camera.position.z+=sinf(t*0.83f)*a; }
 
         // Collisione camera (solo superficie; dungeon cutaway): senza, la camera entrava in terreno, alberi e
         // case e il near plane tagliava la scena a fette diagonali (uno dei
@@ -11085,7 +11215,7 @@ int main(int argc, char** argv) {
 
             // Particelle VFX: quadratini voxel colorati proiettati in 2D sopra la scena 3D
             BeginBlendMode(BLEND_ALPHA);
-            drawParticles(player.position, camera);
+            drawParticles(player.position, camera); drawDamageNumbers(camera);
             if (!inDungeon) drawWeatherOverlay(autotest ? (float)autotestFrame/60.0f : (float)GetTime());
             EndBlendMode();
 
