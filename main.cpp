@@ -111,7 +111,10 @@ enum BlockId : uint8_t {
     LANTERN = 31, PORTAL = 32,
     ROOF_RED = 33, FABRIC_RED = 34, FABRIC_WHITE = 35, METAL_DARK = 36,
     GRASS_TUFT = 37, VINE = 38, FARM_SOIL = 39, CROP = 40, MUSHROOM_GLOW = 41,
-    WINDOW_GLOW = 42, PRODUCE_RED = 43, PRODUCE_YELLOW = 44
+    WINDOW_GLOW = 42, PRODUCE_RED = 43, PRODUCE_YELLOW = 44,
+    PLASTER = 45, STONE_BRICK = 46, GLASS = 47, ROOF_DARK = 48,
+    CLOTH_BLUE = 49, HAY = 50, CLAY = 51, FLOWER_PURPLE = 52, FLOWER_PINK = 53,
+    WATER_DEEP = 54, WATER_FOAM = 55, SAND = 56
 };
 
 // Biomi della mappa (Fase B): uno per colonna, transizioni graduali col rumore.
@@ -1778,6 +1781,18 @@ static Color artisticPalette(uint8_t id) {
         case WINDOW_GLOW:     return Color{ 255, 214, 132, 255 };
         case PRODUCE_RED:     return Color{ 206, 72, 52, 255 };
         case PRODUCE_YELLOW:  return Color{ 238, 196, 64, 255 };
+        case PLASTER:         return Color{ 232, 216, 188, 255 };
+        case STONE_BRICK:     return Color{ 150, 148, 146, 255 };
+        case GLASS:           return Color{ 150, 214, 226, 255 };
+        case ROOF_DARK:       return Color{ 104, 52, 48, 255 };
+        case CLOTH_BLUE:      return Color{ 62, 96, 168, 255 };
+        case HAY:             return Color{ 214, 178, 84, 255 };
+        case CLAY:            return Color{ 176, 102, 70, 255 };
+        case FLOWER_PURPLE:   return Color{ 150, 92, 210, 255 };
+        case FLOWER_PINK:     return Color{ 238, 132, 182, 255 };
+        case WATER_DEEP:      return Color{ 26, 78, 138, 255 };
+        case WATER_FOAM:      return Color{ 226, 244, 248, 255 };
+        case SAND:            return Color{ 198, 176, 128, 255 };
         default: return WHITE;
     }
 }
@@ -1845,6 +1860,7 @@ struct DecoStats {
     int lanterns = 0, signposts = 0, fences = 0, stalls = 0, crates = 0;
     int ruins = 0, portals = 0, altars = 0, huts = 0, mines = 0;
     int waterPools = 0, waterfalls = 0, landmarks = 0;
+    int bridges = 0, vegClusters = 0, ruinClusters = 0;
     int voxels = 0; // voxel decorativi statici piazzati
 };
 static DecoStats decoStats;
@@ -1854,6 +1870,12 @@ static std::vector<TreeSpot> treeSpots;         // alberi (foglie che cadono)
 static Vector2 gPortalSite = { 0.0f, 0.0f };    // centro del landmark portale
 static bool gPortalSiteOk = false;              // true se il portale ha un sito
 static Vector2 gSpawnNode = { 0.0f, 0.0f };     // spawn della mappa corrente
+// Cluster v3: centri vegetazione alta fitta e rovine (scatter denso locale)
+struct ClusterSpot { float x, z, r; };
+static std::vector<ClusterSpot> gVegClusters;
+static std::vector<ClusterSpot> gRuinClusters;
+static std::vector<Vector2> gBridgeSpots;
+static std::vector<Vector2> gLakeSpots;
 
 // Registra una luce finta nella lista
 static void addLight(Vector3 pos, Color color, float radius, float intensity, uint8_t kind, float phase, float speed) {
@@ -2354,8 +2376,8 @@ static void placeHut(int x0, int z0, int baseY, uint32_t seed) {
             if (dz == 0 && (dx == 2 || dx == 3 || dx == 9 || dx == 10) && (y == 4 || y == 5)) window = true;
             if (dz == D - 1 && (dx == 4 || dx == 5 || dx == 7 || dx == 8) && (y == 4 || y == 5)) window = true;
             if ((dx == 0 || dx == W - 1) && (dz == 4 || dz == 5 || dz == 6) && (y == 4 || y == 5)) window = true;
-            if (window) { decoSet(x0 + dx, baseY + y, z0 + dz, WINDOW_GLOW); continue; }
-            uint8_t mat = corner ? WOOD_DARK : (((dx + dz + y) % 4 == 0) ? WOOD_DARK : WOOD);
+            if (window) { decoSet(x0 + dx, baseY + y, z0 + dz, (y == 5) ? GLASS : WINDOW_GLOW); continue; }
+            uint8_t mat = corner ? WOOD_DARK : ((y == 1) ? STONE_BRICK : (((dx + dz + y) % 5 == 0) ? WOOD : PLASTER));
             decoSet(x0 + dx, baseY + y, z0 + dz, mat);
         }
     }
@@ -2368,7 +2390,7 @@ static void placeHut(int x0, int z0, int baseY, uint32_t seed) {
         int xa = x0 - 1 + layer, xb = x0 + W - layer;
         int za = z0 - 1 + layer, zb = z0 + D - layer;
         if (xa > xb || za > zb) break;
-        for (int z = za; z <= zb; z++) for (int x = xa; x <= xb; x++) decoSet(x, roofY + layer, z, ROOF_RED);
+        for (int z = za; z <= zb; z++) for (int x = xa; x <= xb; x++) decoSet(x, roofY + layer, z, ((x + z + layer) % 4 == 0) ? ROOF_DARK : ROOF_RED);
     }
     // camino in pietra sopra il tetto
     int chX = x0 + 2, chZ = z0 + D - 4;
@@ -2383,6 +2405,160 @@ static void placeHut(int x0, int z0, int baseY, uint32_t seed) {
     addLight(Vector3{ (float)(x0 + W + 1) * CUBE_SIZE, (float)(baseY + 4.5f) * CUBE_SIZE, (z0 + 5.0f) * CUBE_SIZE }, Color{ 255, 206, 128, 255 }, 3.6f, 0.65f, LIGHT_WINDOW, 2.1f, 1.3f);
     circleOcc(x0 + W / 2, z0 + D / 2, 10, true);
     decoStats.huts++;
+    decoStats.landmarks++;
+}
+
+
+// --- Asset catalogo v2 integrati: scala in celle terreno.
+// Player alto 2*0.04/0.017 = 4,7 celle: pozzo ~1,5 player, tenda ~1,7,
+// statua ~3, arco ~3,4, torcia/lampione ~1,3, oggetti piccoli <1 player.
+static void placeWell(int cx, int cz, int baseY, uint32_t seed) {
+    for (int dz=-4;dz<=4;dz++) for(int dx=-4;dx<=4;dx++){
+        float d=hypotf((float)dx,(float)dz); int tx=cx+dx,tz=cz+dz;
+        int ty=heightMap[mapIdx(tx,tz)];
+        for(int y=ty+1;y<baseY;y++) decoSet(tx,y,tz,ROCK_DARK);
+        if(d<=4.2f) decoSet(tx,baseY,tz,((dx+dz)%3==0)?MOSS:STONE_BRICK);
+        if(d>2.6f&&d<=4.2f) for(int y=1;y<=3;y++) decoSet(tx,baseY+y,tz,((dx+dz+y)%4==0)?MOSS:STONE_BRICK);
+        if(d<=2.6f) decoSet(tx,baseY+2,tz,WATER);
+    }
+    for(int sx=-1;sx<=1;sx+=2) for(int y=1;y<=8;y++) decoSet(cx+sx*4,baseY+y,cz,WOOD_DARK);
+    for(int dx=-5;dx<=5;dx++) decoSet(cx+dx,baseY+8,cz,WOOD_DARK);
+    for(int layer=0;layer<3;layer++) for(int dz=-3+layer;dz<=3-layer;dz++) for(int dx=-6+layer;dx<=6-layer;dx++)
+        decoSet(cx+dx,baseY+9+layer,cz+dz,((dx+dz)%4==0)?ROOF_DARK:ROOF_RED);
+    for(int y=4;y<=7;y++) decoSet(cx,baseY+y,cz,METAL_DARK);
+    decoSet(cx,baseY+3,cz,WOOD); decoSet(cx+1,baseY+3,cz,WOOD_DARK); decoSet(cx-1,baseY+3,cz,WOOD_DARK);
+    circleOcc(cx,cz,6,true); decoStats.landmarks++;
+}
+static void placeTent(int cx,int cz,int baseY,uint32_t seed){
+    for(int dz=-5;dz<=5;dz++) for(int dx=-6;dx<=6;dx++){
+        int tx=cx+dx,tz=cz+dz,ty=heightMap[mapIdx(tx,tz)];
+        for(int y=ty+1;y<baseY;y++) decoSet(tx,y,tz,PATH_DIRT);
+        decoSet(tx,baseY,tz,FARM_SOIL);
+        int h=8-abs(dz);
+        if(h>0&&(abs(dx)==6||abs(dz)==5||dz==0)){
+            for(int y=1;y<=h;y++){
+                if(dz==-5&&abs(dx)<=1&&y<=5) continue;
+                decoSet(tx,baseY+y,tz,((dx+y)%4==0)?FABRIC_WHITE:CLOTH_BLUE);
+            }
+        }
+    }
+    for(int dx=-6;dx<=6;dx++) decoSet(cx+dx,baseY+9,cz,WOOD_DARK);
+    decoSet(cx+4,baseY+1,cz+3,CLAY); decoSet(cx+4,baseY+2,cz+3,LEAVES_LIGHT);
+    circleOcc(cx,cz,7,true); decoStats.landmarks++;
+}
+static void placeOven(int cx,int cz,int baseY,uint32_t seed){
+    for(int dz=-3;dz<=3;dz++) for(int dx=-3;dx<=3;dx++){
+        float d=hypotf((float)dx,(float)dz); if(d>3.6f) continue;
+        int tx=cx+dx,tz=cz+dz,ty=heightMap[mapIdx(tx,tz)];
+        for(int y=ty+1;y<baseY;y++) decoSet(tx,y,tz,ROCK_DARK);
+        int h=(d<1.6f)?6:((d<2.7f)?5:3);
+        for(int y=0;y<=h;y++){
+            if(dz==-3&&abs(dx)<=1&&y>=1&&y<=3) continue;
+            decoSet(tx,baseY+y,tz,((dx+dz+y)%4==0)?CLAY:STONE_BRICK);
+        }
+    }
+    decoSet(cx,baseY+1,cz-2,LAVA); decoSet(cx,baseY+2,cz-2,LAVA);
+    for(int y=7;y<=10;y++) decoSet(cx+2,baseY+y,cz+2,STONE_BRICK);
+    addLight(Vector3{(cx+.5f)*CUBE_SIZE,(baseY+2)*CUBE_SIZE,(cz-3)*CUBE_SIZE},Color{255,150,70,255},2.6f,.8f,LIGHT_LAVA,1.2f,2.f);
+    circleOcc(cx,cz,5,true); decoStats.landmarks++;
+}
+static void placeStatue(int cx,int cz,int baseY,uint32_t seed){
+    for(int dz=-3;dz<=3;dz++) for(int dx=-3;dx<=3;dx++){
+        int tx=cx+dx,tz=cz+dz,ty=heightMap[mapIdx(tx,tz)];
+        for(int y=ty+1;y<baseY;y++) decoSet(tx,y,tz,ROCK_DARK);
+        decoSet(tx,baseY,tz,STONE_BRICK);
+        if(abs(dx)<=2&&abs(dz)<=2) decoSet(tx,baseY+1,tz,((dx+dz)%3==0)?MOSS:ROCK);
+    }
+    for(int y=2;y<=7;y++) for(int dz=-1;dz<=1;dz++) for(int dx=-1;dx<=1;dx++)
+        decoSet(cx+dx,baseY+y,cz+dz,((dx+y)%4==0)?MOSS:STONE_BRICK);
+    for(int y=8;y<=11;y++) for(int dz=-2;dz<=1;dz++) for(int dx=-2;dx<=2;dx++)
+        if(!(abs(dx)==2&&y>10)) decoSet(cx+dx,baseY+y,cz+dz,((dx+dz+y)%5==0)?MOSS:ROCK);
+    for(int y=12;y<=14;y++) for(int dz=-1;dz<=1;dz++) for(int dx=-1;dx<=1;dx++)
+        decoSet(cx+dx,baseY+y,cz+dz,STONE_BRICK);
+    decoSet(cx-1,baseY+13,cz-2,CRYSTAL_CYAN); decoSet(cx+1,baseY+13,cz-2,CRYSTAL_CYAN);
+    for(int sx=-1;sx<=1;sx+=2){ for(int y=5;y<=10;y++) decoSet(cx+sx*3,baseY+y,cz,STONE_BRICK);
+        decoSet(cx+sx*3,baseY+11,cz,LANTERN); }
+    circleOcc(cx,cz,5,true); decoStats.landmarks++;
+}
+static void placeStoneArch(int cx,int cz,int baseY,uint32_t seed){
+    for(int sx=-1;sx<=1;sx+=2) for(int dz=-1;dz<=1;dz++) for(int dx=-1;dx<=1;dx++){
+        int tx=cx+sx*7+dx,tz=cz+dz,ty=heightMap[mapIdx(tx,tz)];
+        for(int y=ty+1;y<baseY;y++) decoSet(tx,y,tz,ROCK_DARK);
+        for(int y=0;y<=13;y++) decoSet(tx,baseY+y,tz,((dx+dz+y)%4==0)?MOSS:STONE_BRICK);
+    }
+    for(int dx=-8;dx<=8;dx++){ int lift=(int)roundf(3.f*(1.f-powf(dx/8.f,2.f)));
+        for(int dz=-1;dz<=1;dz++) for(int y=0;y<3;y++)
+            if(!((dx==-3||dx==4)&&y==0)) decoSet(cx+dx,baseY+14+lift+y,cz+dz,((dx+y)%5==0)?MOSS:STONE_BRICK); }
+    decoSet(cx,baseY+18,cz,CRYSTAL_PURPLE);
+    circleOcc(cx-7,cz,3,true); circleOcc(cx+7,cz,3,true); decoStats.landmarks++;
+}
+static void placeGate(int cx,int cz,int baseY){
+    for(int sx=-1;sx<=1;sx+=2) for(int y=0;y<=8;y++){
+        int tx=cx+sx*5,ty=heightMap[mapIdx(tx,cz)];
+        for(int yy=ty+1;yy<baseY;yy++) decoSet(tx,yy,cz,ROCK_DARK);
+        decoSet(tx,baseY+y,cz,WOOD_DARK); decoSet(tx+sx,baseY+y,cz,WOOD);
+    }
+    for(int dx=-6;dx<=6;dx++) decoSet(cx+dx,baseY+9,cz,WOOD_DARK);
+    for(int dx=-4;dx<=4;dx++) if(dx!=0){ decoSet(cx+dx,baseY+2,cz,WOOD); decoSet(cx+dx,baseY+5,cz,WOOD); }
+    decoSet(cx,baseY+10,cz,LANTERN);
+    circleOcc(cx-5,cz,2,true); circleOcc(cx+5,cz,2,true); decoStats.landmarks++;
+}
+static void placeTorchPost(int x,int z,int topY,bool lamp){
+    for(int y=1;y<=6;y++) decoSet(x,topY+y,z,lamp?METAL_DARK:WOOD_DARK);
+    if(lamp){ decoSet(x,topY+7,z,METAL_DARK); decoSet(x,topY+8,z,LANTERN); decoSet(x,topY+9,z,METAL_DARK); }
+    else { decoSet(x,topY+7,z,WOOD); decoSet(x,topY+8,z,LAVA); }
+    addLight(Vector3{(x+.5f)*CUBE_SIZE,(topY+8)*CUBE_SIZE,(z+.5f)*CUBE_SIZE},
+             Color{255,190,100,255},2.8f,.85f,LIGHT_LANTERN,hash3D(x,0,z,991u)*6.f,2.f);
+    occMark(x,z,true); decoStats.lanterns++;
+}
+static void placeSmallProps(int cx,int cz,int baseY,uint32_t seed){
+    // sacco, pianta in vaso, cassa/barile gia' esistenti richiamati a scala player
+    for(int y=1;y<=3;y++) for(int dz=0;dz<3;dz++) for(int dx=0;dx<3;dx++)
+        if(!(y==3&&(dx!=1||dz!=1))) decoSet(cx+dx,baseY+y,cz+dz,(y==3)?HAY:FABRIC_WHITE);
+    decoSet(cx+5,baseY+1,cz,CLAY); decoSet(cx+5,baseY+2,cz,CLAY);
+    decoSet(cx+5,baseY+3,cz,LEAVES); decoSet(cx+4,baseY+4,cz,LEAVES_LIGHT);
+    decoSet(cx+6,baseY+4,cz,FLOWER_PINK); decoSet(cx+5,baseY+5,cz,LEAVES_LIGHT);
+    placeCrate(cx-5,baseY,cz+2); placeBarrel(cx+8,baseY,cz+3);
+    circleOcc(cx+1,cz+1,3,true);
+}
+// Ponte v3: SOLO su attraversamento vero (acqua/burrone/void tra due sponde).
+// deckY = quota impalcato, dir = direzione attraversamento, len = lunghezza celle.
+static void placeBridgeSpan(int sx, int sz, int deckY, int dirX, int dirZ, int len, uint32_t seed) {
+    int px = -dirZ, pz = dirX; // perpendicolare
+    for (int i = -2; i <= len + 1; i++) {
+        int lift = (int)roundf(1.6f * sinf(3.14159f * std::clamp((float)i / (float)len, 0.0f, 1.0f)));
+        for (int w = -2; w <= 2; w++) {
+            int tx = sx + dirX * i + px * w, tz = sz + dirZ * i + pz * w;
+            if (tx < 1 || tx >= WORLD_X - 1 || tz < 1 || tz >= WORLD_Z - 1) continue;
+            // spalle in pietra alle due estremita' (appoggio sulle sponde)
+            if (i < 0 || i > len - 1) {
+                int ty = heightMap[mapIdx(tx, tz)];
+                for (int y = ty + 1; y < deckY; y++) decoSet(tx, y, tz, (y % 3 == 0) ? MOSS : STONE_BRICK);
+            }
+            // piloni in acqua/burrone ogni ~7 celle, solo ai bordi
+            if (i >= 0 && i < len && (i % 7 == 3) && abs(w) == 2) {
+                int ty = heightMap[mapIdx(tx, tz)];
+                int bottom = (shapeMask[mapIdx(tx, tz)] > 0.02f) ? ty + 1 : deckY - 14;
+                for (int y = bottom; y < deckY + lift; y++) decoSet(tx, y, tz, ROCK_DARK);
+            }
+            decoSet(tx, deckY + lift, tz, ((i + w) % 3 == 0) ? WOOD_DARK : WOOD);
+            if (abs(w) == 2) {
+                decoSet(tx, deckY + lift + 2, tz, WOOD_DARK);
+                if (i % 3 == 0) decoSet(tx, deckY + lift + 1, tz, WOOD_DARK);
+            }
+            occMark(tx, tz, false); // impalcato calpestabile, non blocca BFS
+        }
+    }
+    // lanterne alle due testate
+    const int ends[2] = { -1, len };
+    for (int e = 0; e < 2; e++) {
+        int tx = sx + dirX * ends[e] + px * 2, tz = sz + dirZ * ends[e] + pz * 2;
+        decoSet(tx, deckY + 3, tz, LANTERN);
+        addLight(Vector3{ (tx + 0.5f) * CUBE_SIZE, (float)(deckY + 3) * CUBE_SIZE, (tz + 0.5f) * CUBE_SIZE },
+                 Color{ 255, 196, 108, 255 }, 3.2f, 0.9f, LIGHT_LANTERN, hash3D(tx, 0, tz, seed) * 6.0f, 2.0f);
+    }
+    gBridgeSpots.push_back(Vector2{ (float)(sx + dirX * len / 2), (float)(sz + dirZ * len / 2) });
+    decoStats.bridges++;
     decoStats.landmarks++;
 }
 
@@ -2606,29 +2782,53 @@ static void placeMineProps(const MountainCave& cave, uint32_t seed) {
     }
 }
 
-// Pozza d'acqua voxel: WATER sopra il terreno verde e bordo di massi/muschio
+// Lago v3: superficie PIATTA a quota unica, centro profondo (WATER_DEEP),
+// anello schiuma (WATER_FOAM) sul bordo, spiaggia di sabbia, massi/muschio.
+// La profondita' e' geometria vera: colonne d'acqua sotto la superficie.
 static void placeWaterPool(int cx, int cz, int radius, uint32_t seed) {
-    for (int dz = -radius; dz <= radius; dz++) for (int dx = -radius; dx <= radius; dx++) {
-        if (hypotf((float)dx, (float)dz) > (float)radius) continue;
+    int baseY = heightMap[mapIdx(cx, cz)];
+    if (baseY <= 0) return;
+    int surfY = baseY + 1;
+    for (int dz = -radius - 2; dz <= radius + 2; dz++) for (int dx = -radius - 2; dx <= radius + 2; dx++) {
+        float d = hypotf((float)dx, (float)dz) + (hash3D(cx + dx, 0, cz + dz, seed + 7u) - 0.5f) * 2.2f;
         int tx = cx + dx, tz = cz + dz;
         if (tx < 1 || tx >= WORLD_X - 1 || tz < 1 || tz >= WORLD_Z - 1) continue;
         size_t idx = mapIdx(tx, tz);
         if (terrainTopBlock(tx, tz) != SLOPE || pathMask[idx] > 0.01f) continue;
         int ty = heightMap[idx];
-        if (ty <= 0) continue;
-        decoSet(tx, ty + 1, tz, WATER);
-        occMark(tx, tz, true);
+        if (ty <= 0 || ty > surfY + 1 || ty < surfY - 4) continue;
+        if (d <= (float)radius - 2.2f) {
+            // interno: colonna profonda + superficie
+            for (int y = ty + 1; y < surfY; y++) decoSet(tx, y, tz, WATER_DEEP);
+            decoSet(tx, surfY, tz, WATER);
+            occMark(tx, tz, true);
+        } else if (d <= (float)radius) {
+            // bordo: schiuma irregolare dove l'acqua tocca la riva
+            for (int y = ty + 1; y < surfY; y++) decoSet(tx, y, tz, WATER_DEEP);
+            bool foam = hash3D(tx, 3, tz, seed + 11u) < 0.34f;
+            decoSet(tx, surfY, tz, foam ? WATER_FOAM : WATER);
+            occMark(tx, tz, true);
+        } else if (d <= (float)radius + 1.6f) {
+            // spiaggia: sabbia a quota riva, qualche sasso/muschio
+            if (ty <= surfY) {
+                decoSet(tx, std::max(ty + 1, surfY), tz,
+                        (hash3D(tx, 5, tz, seed + 13u) < 0.30f) ? MOSS : ((hash3D(tx, 6, tz, seed + 14u) < 0.35f) ? PATH_STONE : SAND));
+                occMark(tx, tz, false);
+            }
+        }
     }
-    for (int i = 0; i < 10; i++) {
-        float a = 6.2831853f * (float)i / 10.0f;
-        int rx = cx + (int)roundf(cosf(a) * (float)(radius + 1));
-        int rz = cz + (int)roundf(sinf(a) * (float)(radius + 1));
+    for (int i = 0; i < 12; i++) {
+        float a = 6.2831853f * (float)i / 12.0f;
+        int rx = cx + (int)roundf(cosf(a) * (float)(radius + 2));
+        int rz = cz + (int)roundf(sinf(a) * (float)(radius + 2));
+        if (rx < 1 || rx >= WORLD_X - 1 || rz < 1 || rz >= WORLD_Z - 1) continue;
         if (terrainTopBlock(rx, rz) != SLOPE) continue;
         int ty = heightMap[mapIdx(rx, rz)];
         decoSet(rx, ty + 1, rz, ((i & 1) != 0) ? ROCK : MOSS);
+        if ((i % 3) == 0) decoSet(rx, ty + 2, rz, ROCK);
     }
-    int py = heightMap[mapIdx(cx, cz)];
-    staticEmitters.push_back(StaticEmitter{ Vector3{ (cx + 0.5f) * CUBE_SIZE, (float)(py + 2) * CUBE_SIZE, (cz + 0.5f) * CUBE_SIZE }, PART_SPLASH, (float)radius * 0.6f });
+    staticEmitters.push_back(StaticEmitter{ Vector3{ (cx + 0.5f) * CUBE_SIZE, (float)(surfY + 1) * CUBE_SIZE, (cz + 0.5f) * CUBE_SIZE }, PART_SPLASH, (float)radius * 0.6f });
+    gLakeSpots.push_back(Vector2{ (float)cx, (float)cz });
     decoStats.waterPools++;
 }
 
@@ -3009,6 +3209,298 @@ static void scatterNature(uint32_t seed, Vector2 start, Rng& rng) {
     }
 }
 
+
+// ----------------------------------------------------------------------------
+// Scatter leggero v2: 24 varianti instanziate per chunk, vento in shader.
+// Altezze in celle: erba 1,6-3,2 (0,35-0,68 player), fiori ~2,6,
+// cespugli ~3,6, sassi 0,7-1,6. Base ferma, piegamento quadratico.
+// ----------------------------------------------------------------------------
+struct ScatterInstance { Vector3 base; uint8_t variant; float scale; float phase; };
+static std::vector<ScatterInstance> gScatter;
+static int gScatterDrawnInstances = 0;
+static int gScatterDrawnVertices = 0;
+static void generateScatter(uint32_t seed) {
+    gScatter.clear(); gScatter.reserve(90000);
+    for (int gz = 6; gz < WORLD_Z - 6; gz += 4) {
+        for (int gx = 6; gx < WORLD_X - 6; gx += 4) {
+            float h1 = hash3D(gx, 11, gz, seed + 7101u);
+            float h2 = hash3D(gx, 13, gz, seed + 7103u);
+            int x = gx + (int)(h1 * 4.0f), z = gz + (int)(h2 * 4.0f);
+            size_t idx = mapIdx(x, z);
+            if (shapeMask[idx] < 0.84f || decoOccupancy[idx] != 0) continue;
+            uint8_t top = terrainTopBlock(x, z);
+            uint8_t biome = biomeMap[idx];
+            float chance = 0.0f; uint8_t variant = 0;
+            float roll = hash3D(x, 17, z, seed + 7107u);
+            float pick = hash3D(x, 19, z, seed + 7109u);
+            if (top == SLOPE && pathMask[idx] < 0.015f) {
+                chance = (biome == BIOME_FOREST) ? 0.78f : ((biome == BIOME_CRYSTAL) ? 0.34f : 0.72f);
+                if (pick < 0.34f) variant = (pick < 0.18f) ? 0 : 1;                    // erba
+                else if (pick < 0.42f) variant = (uint8_t)(5 + (int)(roll * 5.0f) % 5); // fiori
+                else if (pick < 0.50f) variant = (pick < 0.46f) ? 10 : 11;             // cespugli
+                else if (pick < 0.58f) variant = (uint8_t)(12 + (int)(roll * 3.0f) % 3); // sassi
+                else if (pick < 0.66f) variant = (biome == BIOME_FOREST) ? 4 : 3;      // felce/trifoglio
+                else if (pick < 0.72f) variant = (biome == BIOME_CRYSTAL) ? 16 : 15;   // funghi
+                else if (pick < 0.80f) variant = (uint8_t)(17 + (int)(roll * 3.0f) % 3); // foglie/rametto/muschio
+                else if (pick < 0.86f) variant = (biome == BIOME_MEADOW) ? 21 : 2;     // spighe/secco
+                else if (pick < 0.93f) variant = 23;                                   // erba fiorita
+                else variant = 22;                                                     // piantina
+                // canne solo vicino ad acqua decorativa
+                bool nearWater = false;
+                for (int dz=-6;dz<=6&&!nearWater;dz+=3) for(int dx=-6;dx<=6;dx+=3){
+                    int nx=x+dx,nz=z+dz; if(nx<1||nx>=WORLD_X-1||nz<1||nz>=WORLD_Z-1) continue;
+                    int nh=heightMap[mapIdx(nx,nz)];
+                    if(nh>0 && gridData[gridIdx(nx,nh+1,nz)]==WATER) nearWater=true;
+                }
+                if (nearWater && pick > 0.55f) variant = 20;
+            } else if (top == PLAIN && pathDistance[idx] > 25.0f && pathDistance[idx] < 48.0f) {
+                chance = 0.20f;
+                variant = (pick < 0.45f) ? 2 : ((pick < 0.75f) ? 12 : 18);
+            } else continue;
+            // Cluster v3: scatter fittissimo in vegetazione, muschio/sassi nelle rovine
+            float clusterBoost = 0.0f;
+            for (const ClusterSpot& c : gVegClusters) {
+                float d = hypotf((float)x - c.x, (float)z - c.z);
+                if (d < c.r) clusterBoost = std::max(clusterBoost, 1.0f - d / c.r);
+            }
+            float ruinBoost = 0.0f;
+            for (const ClusterSpot& c : gRuinClusters) {
+                float d = hypotf((float)x - c.x, (float)z - c.z);
+                if (d < c.r) ruinBoost = std::max(ruinBoost, 1.0f - d / c.r);
+            }
+            if (top == SLOPE && clusterBoost > 0.05f) {
+                chance = std::max(chance, 0.55f + clusterBoost * 0.45f);
+                if (pick < 0.55f) variant = 1;        // erba alta
+                else if (pick < 0.72f) variant = 4;   // felce
+                else if (pick < 0.86f) variant = 10;  // cespuglio
+                else if (pick < 0.94f) variant = 23;  // erba fiorita
+            } else if (top == SLOPE && ruinBoost > 0.05f) {
+                chance = std::max(chance, 0.45f + ruinBoost * 0.45f);
+                if (pick < 0.34f) variant = 19;       // muschio
+                else if (pick < 0.58f) variant = 12;  // sasso
+                else if (pick < 0.74f) variant = 4;   // felce
+                else if (pick < 0.86f) variant = 18;  // rametto
+            }
+            if (roll > chance) continue;
+            int ty = heightMap[idx];
+            if (ty <= 0 || ty >= WORLD_Y_OFFSET + YELLOW_START_VOXELS - 4) continue;
+            ScatterInstance inst;
+            inst.base = { (x + 0.5f) * CUBE_SIZE, (float)(ty + 1) * CUBE_SIZE, (z + 0.5f) * CUBE_SIZE };
+            inst.variant = variant;
+            inst.scale = 0.82f + hash3D(x, 23, z, seed + 7111u) * 0.38f
+                       + clusterBoost * 0.35f; // vegetazione alta nei cluster
+            inst.phase = hash3D(x, 29, z, seed + 7113u) * 6.2831853f;
+            gScatter.push_back(inst);
+            if ((int)gScatter.size() >= 90000) return;
+        }
+    }
+}
+
+
+// Colonna spezzata singola per cluster rovine
+static void placeBrokenColumn(int x, int z, int height, uint32_t seed) {
+    if (x < 2 || x >= WORLD_X - 2 || z < 2 || z >= WORLD_Z - 2) return;
+    if (terrainTopBlock(x, z) != SLOPE) return;
+    int ty = heightMap[mapIdx(x, z)];
+    for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+        int tx = x + dx, tz = z + dz;
+        int gy = heightMap[mapIdx(tx, tz)];
+        for (int y = gy + 1; y <= ty; y++) decoSet(tx, y, tz, ROCK_DARK);
+        decoSet(tx, ty + 1, tz, STONE_BRICK); // basamento
+    }
+    for (int y = 2; y <= height; y++) {
+        int shrink = (y > height - 2) ? 0 : 1; // cima irregolare
+        for (int dz = -shrink; dz <= shrink; dz++) for (int dx = -shrink; dx <= shrink; dx++) {
+            if (y == height && hash3D(x + dx, y, z + dz, seed) < 0.45f) continue;
+            uint8_t m = (hash3D(x + dx, ty + y, z + dz, seed + 3u) < 0.24f) ? MOSS
+                      : ((y % 3 == 0) ? ROCK_DARK : STONE_BRICK);
+            decoSet(x + dx, ty + y, z + dz, m);
+        }
+    }
+    if (height >= 8) placeVineStrand(x + 1, ty + height - 1, z, std::min(5, height - 3));
+    circleOcc(x, z, 2, true);
+}
+
+// Cluster rovine v3: punto riconoscibile con MOLTE rovine insieme:
+// rovine centrali + colonne spezzate, arco/statua, pavimento pietra muschioso,
+// cristalli, torce, massi, rampicanti. Non sparse a caso sulla mappa.
+static void placeRuinCluster(int cx, int cz, int baseY, uint32_t seed, Rng& rng) {
+    gRuinClusters.push_back(ClusterSpot{ (float)cx, (float)cz, 34.0f });
+    // pavimento in pietra irregolare sotto il cluster
+    for (int dz = -24; dz <= 24; dz++) for (int dx = -24; dx <= 24; dx++) {
+        float d = hypotf((float)dx, (float)dz);
+        if (d > 24.0f) continue;
+        int tx = cx + dx, tz = cz + dz;
+        if (tx < 1 || tx >= WORLD_X - 1 || tz < 1 || tz >= WORLD_Z - 1) continue;
+        size_t idx = mapIdx(tx, tz);
+        if (terrainTopBlock(tx, tz) != SLOPE || pathMask[idx] > 0.01f) continue;
+        float cover = 1.0f - d / 26.0f;
+        if (hash3D(tx, 0, tz, seed + 41u) > cover * 0.58f) continue;
+        int ty = heightMap[idx];
+        if (abs(ty - baseY) > 3) continue;
+        decoSet(tx, ty + 1, tz, (hash3D(tx, 1, tz, seed + 43u) < 0.36f) ? MOSS : ((hash3D(tx, 2, tz, seed + 44u) < 0.5f) ? ROCK : ROCK_DARK));
+        occMark(tx, tz, false);
+    }
+    placeRuins(cx, cz, baseY, seed);
+    // colonne spezzate attorno, altezze diverse
+    const int colOff[6][2] = { {-19,-11}, {18,-13}, {-16,14}, {20,11}, {-6,-20}, {7,19} };
+    for (int i = 0; i < 6; i++) {
+        int x = cx + colOff[i][0] + (int)rng.range(-3.0f, 3.0f);
+        int z = cz + colOff[i][1] + (int)rng.range(-3.0f, 3.0f);
+        if (pathDistance[mapIdx(std::clamp(x,1,WORLD_X-2), std::clamp(z,1,WORLD_Z-2))] < 26.0f) continue;
+        placeBrokenColumn(x, z, 5 + (int)rng.range(0.0f, 11.0f), seed + (uint32_t)i * 17u);
+    }
+    // colonna caduta: segmenti orizzontali a terra
+    {
+        int fx = cx - 12, fz = cz + 6;
+        for (int i = 0; i < 9; i++) {
+            int tx = fx + i, tz = fz + (i / 4);
+            if (terrainTopBlock(tx, tz) != SLOPE) continue;
+            int ty = heightMap[mapIdx(tx, tz)];
+            decoSet(tx, ty + 1, tz, (i % 3 == 0) ? MOSS : STONE_BRICK);
+            if (i % 3 != 2) decoSet(tx, ty + 2, tz, ROCK);
+            occMark(tx, tz, true);
+        }
+    }
+    // arco o statua come landmark del cluster (alternati dal seed)
+    if ((seed & 1u) == 0) placeStoneArch(cx + 2, cz - 17, baseY, seed + 51u);
+    else placeStatue(cx - 3, cz + 17, baseY, seed + 53u);
+    placeCrystalCluster(cx + 14, cz + 16, seed + 57u, true, 0.9f, true);
+    placeCrystalCluster(cx - 15, cz - 16, seed + 59u, false, 0.75f, true);
+    placeBoulder(cx + 11, cz - 6, heightMap[mapIdx(cx + 11, cz - 6)], seed + 61u, 0.8f);
+    placeBoulder(cx - 10, cz + 12, heightMap[mapIdx(cx - 10, cz + 12)], seed + 63u, 0.65f);
+    // torce del cluster
+    const int torchOff[4][2] = { {-13,-4}, {13,4}, {-4,15}, {5,-15} };
+    for (int i = 0; i < 4; i++) {
+        int tx = cx + torchOff[i][0], tz = cz + torchOff[i][1];
+        if (terrainTopBlock(tx, tz) == SLOPE && !decoOccupancy[mapIdx(tx, tz)])
+            placeTorchPost(tx, tz, heightMap[mapIdx(tx, tz)], (i % 2) == 0);
+    }
+    decoStats.ruinClusters++;
+}
+
+// Cluster vegetazione alta fittissima v3: boschetti densi con alberi alti,
+// cespugli, felci/erba alta; radure e percorso restano liberi (falloff).
+static void placeDenseVegetationClusters(uint32_t seed, Vector2 start, Rng& rng) {
+    int placed = 0;
+    for (int attempt = 0; attempt < 3000 && placed < 7; attempt++) {
+        int cx = (int)rng.range(70.0f, (float)WORLD_X - 70.0f);
+        int cz = (int)rng.range(70.0f, (float)WORLD_Z - 70.0f);
+        size_t idx = mapIdx(cx, cz);
+        if (shapeMask[idx] < 0.92f || terrainTopBlock(cx, cz) != SLOPE) continue;
+        if (pathDistance[idx] < 62.0f) continue;
+        if (hypotf((float)cx - start.x, (float)cz - start.y) < 90.0f) continue;
+        if (gPortalSiteOk && hypotf((float)cx - gPortalSite.x, (float)cz - gPortalSite.y) < 70.0f) continue;
+        uint8_t b = biomeMap[idx];
+        if (b == BIOME_CRYSTAL) continue;
+        bool far = true;
+        for (const ClusterSpot& c : gVegClusters) if (hypotf((float)cx - c.x, (float)cz - c.z) < 150.0f) far = false;
+        for (const ClusterSpot& c : gRuinClusters) if (hypotf((float)cx - c.x, (float)cz - c.z) < 85.0f) far = false;
+        if (!far) continue;
+        const float R = 36.0f;
+        gVegClusters.push_back(ClusterSpot{ (float)cx, (float)cz, R });
+        // alberi alti fitti: griglia 8 celle con jitter, densita' a campana
+        for (int gz = -36; gz <= 36; gz += 8) for (int gx = -36; gx <= 36; gx += 8) {
+            int x = cx + gx + (int)rng.range(-3.0f, 3.0f);
+            int z = cz + gz + (int)rng.range(-3.0f, 3.0f);
+            float d = hypotf((float)(x - cx), (float)(z - cz));
+            if (d > R) continue;
+            if (x < 30 || x >= WORLD_X - 30 || z < 30 || z >= WORLD_Z - 30) continue;
+            size_t ii = mapIdx(x, z);
+            if (shapeMask[ii] < 0.88f || pathMask[ii] > 0.015f || pathDistance[ii] < 34.0f) continue;
+            if (decoOccupancy[ii] != 0 || terrainTopBlock(x, z) != SLOPE) continue;
+            float density = 1.0f - (d / R) * (d / R);
+            if (rng.f() > 0.25f + density * 0.72f) continue;
+            int ty = heightMap[ii];
+            if (decoStats.voxels > MAX_STATIC_DECORATION_VOXELS - 6000) continue;
+            if (b == BIOME_FOREST && rng.f() < 0.55f)
+                placePineTree(x, z, ty, 26 + (int)rng.range(0.0f, 16.0f), seed);
+            else
+                placeOakTree(x, z, ty, 24 + (int)rng.range(0.0f, 14.0f), rng.f() < 0.05f, rng.f() < 0.10f, seed);
+        }
+        // sottobosco: cespugli + erba alta fitta
+        for (int gz = -34; gz <= 34; gz += 6) for (int gx = -34; gx <= 34; gx += 6) {
+            int x = cx + gx + (int)rng.range(-2.0f, 2.0f);
+            int z = cz + gz + (int)rng.range(-2.0f, 2.0f);
+            float d = hypotf((float)(x - cx), (float)(z - cz));
+            if (d > R - 2.0f) continue;
+            if (x < 10 || x >= WORLD_X - 10 || z < 10 || z >= WORLD_Z - 10) continue;
+            size_t ii = mapIdx(x, z);
+            if (shapeMask[ii] < 0.86f || pathMask[ii] > 0.015f || decoOccupancy[ii] != 0) continue;
+            if (terrainTopBlock(x, z) != SLOPE) continue;
+            float density = 1.0f - (d / R) * (d / R);
+            float roll = rng.f();
+            if (roll < density * 0.42f) placeBush(x, z, heightMap[ii], seed, rng.f() < 0.3f);
+            else if (roll < density * 0.95f) placeGrassTuft(x, z, seed, true);
+        }
+        placed++;
+        decoStats.vegClusters++;
+    }
+}
+
+// Ponti v3: cerca attraversamenti VERI. Sponda solida -> run di acqua o
+// void/burrone 8..24 celle -> sponda solida, quote compatibili, larghezza
+// libera. Se non esiste attraversamento valido, nessun ponte decorativo.
+static void tryPlaceBridges(uint32_t seed, Rng& rng) {
+    const int dirs[4][2] = { {1,0}, {-1,0}, {0,1}, {0,-1} };
+    struct Cand { int x, z, dirX, dirZ, len, deckY, kind; };
+    std::vector<Cand> cands;
+    auto isGap = [&](int gx, int gz) -> int {
+        if (gx < 2 || gx >= WORLD_X - 2 || gz < 2 || gz >= WORLD_Z - 2) return 0;
+        size_t gi = mapIdx(gx, gz);
+        int gh = heightMap[gi];
+        if (gh > 0 && gh + 1 < WORLD_Y) {
+            uint8_t above = gridData[gridIdx(gx, gh + 1, gz)];
+            if (above == WATER || above == WATER_FOAM) return 1;
+        }
+        if (shapeMask[gi] < 0.02f) return 2;
+        return 0;
+    };
+    for (int attempt = 0; attempt < 90000; attempt++) {
+        int x = (int)rng.range(50.0f, (float)WORLD_X - 50.0f);
+        int z = (int)rng.range(50.0f, (float)WORLD_Z - 50.0f);
+        int di = (int)(rng.f() * 4.0f) % 4;
+        int dirX = dirs[di][0], dirZ = dirs[di][1];
+        size_t idx = mapIdx(x, z);
+        if (terrainTopBlock(x, z) != SLOPE || pathDistance[idx] < 30.0f) continue;
+        int bankA = heightMap[idx];
+        int gapKind = isGap(x + dirX, z + dirZ);
+        if (gapKind == 0) continue;
+        int len = 0;
+        while (len < 26 && isGap(x + dirX * (len + 1), z + dirZ * (len + 1)) == gapKind) len++;
+        if (len < 11 || len > 24) continue; // attraversamento vero, non bordo pozza
+        int bx = x + dirX * (len + 1), bz = z + dirZ * (len + 1);
+        if (bx < 2 || bx >= WORLD_X - 2 || bz < 2 || bz >= WORLD_Z - 2) continue;
+        if (terrainTopBlock(bx, bz) != SLOPE) continue;
+        int bankB = heightMap[mapIdx(bx, bz)];
+        if (abs(bankA - bankB) > 3) continue;
+        if (pathDistance[mapIdx(bx, bz)] < 30.0f) continue;
+        bool ok = true;
+        int gapCells = 0;
+        for (int i = 1; i <= len && ok; i++) {
+            int gx = x + dirX * i, gz = z + dirZ * i;
+            if (pathMask[mapIdx(gx, gz)] > 0.02f) ok = false;
+            if (isGap(gx, gz) == gapKind) gapCells++;
+        }
+        if (!ok || gapCells < len - 1) continue;
+        cands.push_back(Cand{ x, z, dirX, dirZ, len, std::max(bankA, bankB) + 2, gapKind });
+    }
+    // preferisci gli attraversamenti piu' lunghi/centrali, max 2 lontani
+    std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b){ return a.len > b.len; });
+    std::vector<Vector2> done;
+    for (const Cand& c : cands) {
+        if ((int)done.size() >= 2) break;
+        bool far = true;
+        for (const Vector2& d : done) if (hypotf((float)c.x - d.x, (float)c.z - d.y) < 160.0f) far = false;
+        if (!far) continue;
+        placeBridgeSpan(c.x + c.dirX, c.z + c.dirZ, c.deckY, c.dirX, c.dirZ, c.len, seed);
+        done.push_back(Vector2{ (float)c.x, (float)c.z });
+        printf("BRIDGE kind=%s at=%d,%d dir=%d,%d len=%d deckY=%d\n",
+               c.kind == 1 ? "water" : "void", c.x, c.z, c.dirX, c.dirZ, c.len, c.deckY);
+    }
+    printf("BRIDGES placed=%d candidates=%d\n", (int)done.size(), (int)cands.size());
+}
+
 // Genera tutte le decorazioni della mappa: prima i landmark, poi le
 // decorazioni sparse, infine i dettagli nelle grotte.
 static void generateDecorations(uint32_t seed, Vector2 start) {
@@ -3016,6 +3508,10 @@ static void generateDecorations(uint32_t seed, Vector2 start) {
     lightSources.clear();
     staticEmitters.clear();
     treeSpots.clear();
+    gVegClusters.clear();
+    gRuinClusters.clear();
+    gBridgeSpots.clear();
+    gLakeSpots.clear();
     decoOccupancy.assign((size_t)WORLD_X * WORLD_Z, 0);
     decoBlocked.assign((size_t)WORLD_X * WORLD_Z, 0);
     Rng rng = { seed ? (seed ^ 0xdec0421u) : 53u };
@@ -3043,6 +3539,32 @@ static void generateDecorations(uint32_t seed, Vector2 start) {
         }
     }
 
+
+    // Asset v2 proporzionati: villaggio (pozzo/tenda/forno/props/gate/ponte)
+    if (hasHut) {
+        int ax=0,az=0,ab=0;
+        if (findStructureSite(rng,6,10,BIOME_MEADOW,Vector2{(float)hutX,(float)hutZ},24.f,58.f,Vector2{(float)hutX,(float)hutZ},20.f,ax,az,ab)) placeWell(ax,az,ab,seed);
+        if (findStructureSite(rng,8,10,BIOME_MEADOW,Vector2{(float)hutX,(float)hutZ},34.f,78.f,Vector2{(float)hutX,(float)hutZ},24.f,ax,az,ab)) placeTent(ax,az,ab,seed);
+        if (findStructureSite(rng,5,10,BIOME_MEADOW,Vector2{(float)hutX,(float)hutZ},22.f,52.f,Vector2{(float)hutX,(float)hutZ},18.f,ax,az,ab)) placeOven(ax,az,ab,seed);
+        if (findStructureSite(rng,7,8,BIOME_MEADOW,Vector2{(float)hutX,(float)hutZ},18.f,44.f,Vector2{(float)hutX,(float)hutZ},16.f,ax,az,ab)) placeSmallProps(ax,az,ab,seed);
+        if (findStructureSite(rng,8,10,BIOME_MEADOW,Vector2{(float)hutX,(float)hutZ},42.f,90.f,Vector2{(float)hutX,(float)hutZ},30.f,ax,az,ab)) placeGate(ax,az,ab);
+    }
+    // Dungeon/forest: statua e arco; torce/lampioni sparsi su verde solido
+    {
+        int ax=0,az=0,ab=0;
+        if (findStructureSite(rng,6,12,BIOME_FOREST,Vector2{0,0},-1.f,0.f,start,90.f,ax,az,ab)) placeStatue(ax,az,ab,seed);
+        else if (findStructureSite(rng,6,12,BIOME_MEADOW,start,120.f,360.f,Vector2{-1e9f,-1e9f},0.f,ax,az,ab)) placeStatue(ax,az,ab,seed);
+        if (findStructureSite(rng,10,12,BIOME_FOREST,Vector2{0,0},-1.f,0.f,start,120.f,ax,az,ab)) placeStoneArch(ax,az,ab,seed);
+        else if (findStructureSite(rng,10,12,BIOME_PORTAL,gPortalSite,45.f,95.f,gPortalSite,36.f,ax,az,ab)) placeStoneArch(ax,az,ab,seed);
+        for(int i=0;i<28;i++){
+            int tx=(int)rng.range(50.f,(float)WORLD_X-50.f), tz=(int)rng.range(50.f,(float)WORLD_Z-50.f);
+            size_t idx=mapIdx(tx,tz);
+            if(shapeMask[idx]<.86f||pathMask[idx]>.015f||pathDistance[idx]<27.f||decoOccupancy[idx]) continue;
+            if(terrainTopBlock(tx,tz)!=SLOPE) continue;
+            placeTorchPost(tx,tz,heightMap[idx],(i%2)==0);
+        }
+    }
+
     // cartello vicino allo spawn e lanterne lungo il percorso
     placeSignpostNear(start, seed);
     placeRouteLanterns(seed, start);
@@ -3059,35 +3581,51 @@ static void generateDecorations(uint32_t seed, Vector2 start) {
         if (altarOk) placeCrystalAltar(aX, aZ, aBase, seed);
     }
 
-    // 3) ROVINE nella foresta (fino a 2, con ripiego nel meadow)
-    for (int r = 0; r < 2; r++) {
+    // 3) CLUSTER ROVINE v3: 3 punti densi (foresta, poi meadow/portal)
+    for (int r = 0; r < 8 && decoStats.ruinClusters < 3; r++) {
         int rX = 0, rZ = 0, rBase = 0;
-        bool ok = findStructureSite(rng, 13, 16, BIOME_FOREST, Vector2{ 0, 0 }, -1.0f, 0.0f,
+        BiomeId want = (r % 3 == 2) ? BIOME_PORTAL : BIOME_FOREST;
+        Vector2 nearP = (r % 3 == 2 && gPortalSiteOk) ? gPortalSite : Vector2{ 0, 0 };
+        float nMin = (r % 3 == 2 && gPortalSiteOk) ? 55.0f : -1.0f;
+        float nMax = (r % 3 == 2 && gPortalSiteOk) ? 110.0f : 0.0f;
+        bool ok = findStructureSite(rng, 15, 16, want, nearP, nMin, nMax,
                                     start, 110.0f, rX, rZ, rBase);
-        if (!ok) ok = findStructureSite(rng, 13, 14, BIOME_MEADOW, start, 120.0f, 380.0f,
-                                        start, 100.0f, rX, rZ, rBase);
-        if (ok) placeRuins(rX, rZ, rBase, seed);
+        if (!ok) ok = findStructureSite(rng, 15, 14, BIOME_MEADOW, start, 140.0f, 420.0f,
+                                        start, 120.0f, rX, rZ, rBase);
+        if (ok) {
+            bool far = true;
+            for (const ClusterSpot& c : gRuinClusters)
+                if (hypotf((float)rX - c.x, (float)rZ - c.z) < 130.0f) far = false;
+            if (far) placeRuinCluster(rX, rZ, rBase, seed + (uint32_t)r * 101u, rng);
+        }
     }
 
     // 4) MINE PROPS vicino agli ingressi delle grotte montuose
     for (const MountainCave& cave : mountainCaves) placeMineProps(cave, seed);
 
-    // 5) POZZE E CASCATE decorative
-    for (int i = 0; i < 2; i++) {
+    // 5) LAGHI v3 (superficie piatta, profondita', schiuma, sabbia) e cascate
+    for (int i = 0; i < 3; i++) {
         int wX = 0, wZ = 0, wBase = 0;
-        BiomeId want = (i == 0) ? BIOME_FOREST : BIOME_MEADOW;
-        if (findStructureSite(rng, 9, 8, want, Vector2{ 0, 0 }, -1.0f, 0.0f,
-                              start, 70.0f, wX, wZ, wBase)) {
-            placeWaterPool(wX, wZ, 7, seed + (uint32_t)i * 31u);
-        }
+        BiomeId want = (i == 1) ? BIOME_MEADOW : BIOME_FOREST;
+        bool lakeOk = findStructureSite(rng, 14, 7, want, Vector2{ 0, 0 }, -1.0f, 0.0f,
+                              start, 70.0f, wX, wZ, wBase);
+        int lakeR = (i == 2) ? 10 : 13;
+        if (!lakeOk) { lakeOk = findStructureSite(rng, 11, 8, want, Vector2{ 0, 0 }, -1.0f, 0.0f,
+                              start, 70.0f, wX, wZ, wBase); lakeR = 10; }
+        if (lakeOk) placeWaterPool(wX, wZ, lakeR, seed + (uint32_t)i * 31u);
     }
     placeWaterfalls(seed);
+    // 5b) PONTI v3: solo attraversamenti veri acqua/void tra due sponde
+    tryPlaceBridges(seed, rng);
 
     // 6) DETTAGLI NELLE GROTTE (lava, stalagmiti, cristalli, funghi)
     for (const MountainCave& cave : mountainCaves) placeCaveDetails(cave, seed);
 
+    // 6b) CLUSTER VEGETAZIONE ALTA FITTISSIMA v3
+    placeDenseVegetationClusters(seed, start, rng);
     // 7) DECORAZIONI SPARSE: alberi, cespugli, erba, fiori, rocce, cristalli, viti
     scatterNature(seed, start, rng);
+    generateScatter(seed);
 }
 
 // ----------------------------------------------------------------------------
@@ -3244,7 +3782,7 @@ static void writeWorldReport(uint32_t seed) {
     emit("rocce: %d (massi %d)  cristalli: %d  stalagmiti: %d\n", decoStats.rocks, decoStats.boulders, decoStats.crystals, decoStats.stalagmites);
     emit("lanterne: %d  cartelli: %d  recinti: %d  casse: %d  coltivazioni: %d\n", decoStats.lanterns, decoStats.signposts, decoStats.fences, decoStats.crates, decoStats.crops);
     emit("landmark: %d (capanne %d, bancarelle %d, portali %d, altari %d, rovine %d, miniere %d)\n", decoStats.landmarks, decoStats.huts, decoStats.stalls, decoStats.portals, decoStats.altars, decoStats.ruins, decoStats.mines);
-    emit("acqua: %d pozze, %d cascate\n", decoStats.waterPools, decoStats.waterfalls);
+    emit("acqua: %d laghi, %d cascate, ponti veri: %d, cluster vegetazione: %d, cluster rovine: %d\n", decoStats.waterPools, decoStats.waterfalls, decoStats.bridges, decoStats.vegClusters, decoStats.ruinClusters);
     emit("voxel decorativi statici: %d / %d\n", decoStats.voxels, MAX_STATIC_DECORATION_VOXELS);
     emit("luci finte: %d (max %d nello shader)  particelle max: %d\n", (int)lightSources.size(), MAX_FAKE_LIGHTS, MAX_PARTICLES);
     emit("\n");
@@ -3592,7 +4130,8 @@ static void buildChunkMesh(int cx, int cz) {
         unsigned char r = (unsigned char)std::clamp(base.r * shade, 0.0f, 255.0f);
         unsigned char g = (unsigned char)std::clamp(base.g * shade, 0.0f, 255.0f);
         unsigned char b = (unsigned char)std::clamp(base.b * shade, 0.0f, 255.0f);
-        unsigned char a = emissive ? 200 : ((id == WATER) ? 140 : ((id == VOID_PEAK || id == VOID_ROCK) ? 80 : 255));
+        bool foliage = (id==LEAVES||id==LEAVES_DARK||id==LEAVES_LIGHT||id==LEAVES_PINK||id==LEAVES_PINK_LIGHT||id==LEAVES_PINK_DARK||id==VINE||id==CROP);
+        unsigned char a = emissive ? 200 : ((id == GLASS) ? 175 : ((id == WATER || id == WATER_DEEP) ? 140 : ((id == WATER_FOAM) ? 150 : ((id == VOID_PEAK || id == VOID_ROCK) ? 80 : (foliage ? 230 : 255)))));
         return ((uint32_t)r << 24) | ((uint32_t)g << 16) | ((uint32_t)b << 8) | a;
     };
 
@@ -3888,14 +4427,17 @@ static const char* FOG_VERTEX_SHADER = R"GLSL(
 #version 330
 in vec3 vertexPosition;
 in vec2 vertexTexCoord;
+in vec3 vertexNormal;
 in vec4 vertexColor;
 uniform mat4 mvp;
 uniform mat4 matModel;
 out vec3 fragPosition;
+out vec3 fragNormal;
 out vec4 fragColor;
 void main()
 {
     fragPosition = (matModel * vec4(vertexPosition, 1.0)).xyz;
+    fragNormal = normalize(mat3(matModel) * vertexNormal);
     fragColor = vertexColor;
     gl_Position = mvp * vec4(vertexPosition, 1.0);
 }
@@ -3904,8 +4446,13 @@ void main()
 static const char* FOG_FRAGMENT_SHADER = R"GLSL(
 #version 330
 in vec3 fragPosition;
+in vec3 fragNormal;
 in vec4 fragColor;
 uniform vec3 cameraPosition;
+uniform vec3 sunDirection;
+uniform sampler2D shadowMap;
+uniform mat4 lightVP;
+uniform int shadowEnabled;
 uniform vec3 fogColor;
 uniform float fogDensity;
 uniform float fogTop;
@@ -3930,13 +4477,103 @@ void main()
     // Il canale alpha del colore vertice distingue i materiali speciali:
     // alpha 255 = normale, alpha 200 = emissivo, alpha 140 = acqua.
     float alpha = fragColor.a;
-    bool emissive = (alpha > 0.68 && alpha < 0.95);
-    bool water = (alpha > 0.45 && alpha <= 0.68);
+    bool emissive = (alpha > 0.72 && alpha < 0.86);
+    bool glass = (alpha > 0.62 && alpha <= 0.72);
+    bool foliage = (alpha >= 0.86 && alpha < 0.97);
+    bool water = (alpha > 0.45 && alpha <= 0.62);
     bool voidPeak = (alpha <= 0.45);
 
+    // Adapter materiali v2: micro-voxel 0,5 cella, noise procedurale,
+    // scanalature micropixel (normal mapping), roughness e sporco.
+    vec3 N = normalize(fragNormal);
+    vec3 micro = floor(fragPosition / 0.0085);
+    float hash = fract(sin(dot(micro, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+    float hash2 = fract(sin(dot(floor(fragPosition / 0.034), vec3(26.651, 11.135, 83.211))) * 28001.8384);
+    vec3 tang = abs(N.y) > 0.8 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+    vec3 T = normalize(cross(tang, N));
+    vec3 B = cross(N, T);
+    vec2 grooveUv = vec2(dot(fragPosition, T), dot(fragPosition, B)) / 0.017;
+    float groove = smoothstep(0.42, 0.5, abs(fract(grooveUv.x) - 0.5))
+                 * smoothstep(0.42, 0.5, abs(fract(grooveUv.y) - 0.5));
+    vec3 Nm = normalize(N + (T * (hash - 0.5) + B * (hash2 - 0.5)) * 0.10
+                        + T * (groove - 0.5) * 0.07);
+    float roughness = water || glass ? 0.12 : (emissive ? 0.35 : 0.55 + hash2 * 0.4);
     vec3 base = fragColor.rgb;
-    // Acqua: piccola variazione di luminosita' nel tempo (superficie animata)
-    if (water) base = base * 0.98; // acqua piatta e stabile
+    if (!water) base *= 0.94 + hash * 0.09 + hash2 * 0.05; // noise (non acqua: scacchiera)
+    base *= 0.985 + groove * 0.03;                        // scanalature
+    float dirt = smoothstep(0.72, 0.95, hash2) * roughness * 0.22;
+    base = mix(base, vec3(0.32, 0.24, 0.16), dirt);     // sporco roughness
+    vec3 V = normalize(cameraPosition - fragPosition);
+    vec3 sunDir = normalize(sunDirection);
+    float diffuse = clamp(dot(Nm, sunDir), 0.0, 1.0);
+    float ao = 0.82 + 0.18 * clamp(N.y * 0.5 + 0.5, 0.0, 1.0); // AO adapter
+    ao *= 0.94 + groove * 0.06;
+    // Soft directional shadow: shadow map PCF 3x3, sole lento dinamico
+    float shadow = 1.0;
+    if (shadowEnabled == 1 && !voidPeak) {
+        vec4 lp = lightVP * vec4(fragPosition, 1.0);
+        vec3 proj = lp.xyz / lp.w;
+        vec2 suv = proj.xy * 0.5 + 0.5; suv.y = 1.0 - suv.y;
+        float sdepth = proj.z * 0.5 + 0.5;
+        if (suv.x > 0.01 && suv.x < 0.99 && suv.y > 0.01 && suv.y < 0.99 && sdepth < 1.0) {
+            float bias = 0.0015 + 0.002 * (1.0 - diffuse);
+            float lit = 0.0;
+            for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+                float d = texture(shadowMap, suv + vec2(float(dx), float(dy)) / 512.0).r;
+                lit += (sdepth - bias <= d) ? 1.0 : 0.0;
+            }
+            shadow = mix(0.55, 1.0, lit / 9.0);
+        }
+    }
+    base *= ao * (0.88 + diffuse * 0.20 * shadow);
+    // Specular da roughness + planar reflection approssimata acqua/vetri
+    vec3 H = normalize(sunDir + V);
+    float spec = pow(clamp(dot(Nm, H), 0.0, 1.0), mix(90.0, 8.0, roughness))
+               * (1.0 - roughness) * shadow;
+    base += vec3(1.0, 0.95, 0.85) * spec * 0.35;
+    if (water || glass) {
+        float fresnel = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.0);
+        vec3 skyReflect = mix(vec3(0.16, 0.30, 0.45), vec3(0.55, 0.72, 0.86), fresnel);
+        base = mix(base, skyReflect, 0.22 + fresnel * 0.45);
+    }
+    if (water) {
+        // Acqua v3: onde normali animate (2 treni d'onda), profondita' dal
+        // colore (deep piu' scuro), fresnel forte, glitter sole, caustiche,
+        // schiuma chiara che pulsa sul bordo (materiale WATER_FOAM).
+        vec2 wp = fragPosition.xz;
+        float w1 = sin(wp.x * 340.0 + time * 1.9) + sin(wp.y * 290.0 - time * 1.5);
+        float w2 = sin((wp.x + wp.y) * 210.0 - time * 2.4);
+        vec3 waveN = normalize(vec3(w1 * 0.055 + w2 * 0.035, 1.0, w2 * 0.055 - w1 * 0.03));
+        float foamMat = smoothstep(0.72, 0.88, dot(fragColor.rgb, vec3(0.333)));
+        if (N.y > 0.7) {
+            float fres = pow(1.0 - clamp(dot(waveN, V), 0.0, 1.0), 3.0);
+            vec3 deepCol = base * 0.72;
+            vec3 skyCol = mix(vec3(0.30, 0.52, 0.72), vec3(0.72, 0.86, 0.96), fres);
+            base = mix(deepCol, skyCol, 0.18 + fres * 0.62);
+            // glitter: specular stretto sulle creste d'onda
+            vec3 Hw = normalize(sunDir + V);
+            float glit = pow(clamp(dot(waveN, Hw), 0.0, 1.0), 140.0);
+            base += vec3(1.0, 0.97, 0.88) * glit * 0.85 * shadow;
+            // caustiche animate
+            vec2 cp = wp * 165.0;
+            float ca = sin(cp.x + time * 1.7) * sin(cp.y - time * 1.3)
+                     + sin((cp.x + cp.y) * 0.7 - time * 2.1);
+            ca = pow(clamp(ca * 0.33 + 0.5, 0.0, 1.0), 8.0);
+            base += vec3(0.45, 0.75, 0.85) * ca * 0.10;
+            // schiuma bordo: bianco pulsante, niente taglio netto
+            float foamPulse = 0.75 + 0.25 * sin(time * 2.2 + wp.x * 180.0 + wp.y * 150.0);
+            base = mix(base, vec3(0.88, 0.95, 0.98), foamMat * foamPulse * 0.62);
+        } else {
+            // pareti cascata/colonne: striature verticali che scorrono
+            float streak = 0.5 + 0.5 * sin(wp.x * 420.0 + wp.y * 420.0 + fragPosition.y * 60.0 - time * 6.0);
+            base = mix(base * 0.8, vec3(0.75, 0.90, 0.98), streak * 0.35 + foamMat * 0.4);
+        }
+    }
+    if (foliage || emissive) {
+        // Subsurface scattering approssimato: trasmissione in controluce
+        float sss = pow(clamp(dot(V, -sunDir), 0.0, 1.0), 3.0);
+        base += fragColor.rgb * sss * (foliage ? 0.22 : 0.30);
+    }
 
     vec3 lit = base;
     if (emissive) {
@@ -3993,6 +4630,180 @@ void main()
 }
 )GLSL";
 
+
+// Shader scatter: vento per istanza (fase in texcoord.x, altezza in .y),
+// base ferma, LOD shrink oltre 1,6 unita', fog coerente col terreno.
+static const char* SCATTER_VERTEX_SHADER = R"GLSL(
+#version 330
+in vec3 vertexPosition;
+in vec2 vertexTexCoord;
+in vec3 vertexNormal;
+in vec4 vertexColor;
+uniform mat4 mvp;
+uniform mat4 matModel;
+uniform float time;
+uniform vec3 cameraPosition;
+out vec3 fragPosition;
+out vec4 fragColor;
+void main()
+{
+    vec3 base = vertexNormal;
+    vec3 pos = vertexPosition;
+    float dist = length(cameraPosition - base);
+    float lod = 1.0 - smoothstep(1.35, 2.05, dist);
+    pos = base + (pos - base) * lod;
+    float bendAmt = vertexTexCoord.y * vertexTexCoord.y;
+    float sway = sin(time * 2.1 + vertexTexCoord.x
+                     + base.x * 13.0 + base.z * 9.0) * 0.010;
+    pos.x += sway * bendAmt;
+    pos.z += sway * 0.6 * bendAmt;
+    fragPosition = (matModel * vec4(pos, 1.0)).xyz;
+    fragColor = vertexColor;
+    gl_Position = mvp * vec4(pos, 1.0);
+}
+)GLSL";
+static const char* SCATTER_FRAGMENT_SHADER = R"GLSL(
+#version 330
+in vec3 fragPosition;
+in vec4 fragColor;
+uniform vec3 cameraPosition;
+out vec4 finalColor;
+void main()
+{
+    float dist = length(cameraPosition - fragPosition);
+    float fog = clamp(1.0 - exp(-pow(dist * 0.035, 2.0)), 0.0, 0.98);
+    fog = max(fog, smoothstep(3.8, 5.9, dist));
+    vec3 color = mix(fragColor.rgb, vec3(42.0, 74.0, 108.0) / 255.0, fog);
+    finalColor = vec4(color, 1.0);
+}
+)GLSL";
+static const char* DEPTH_VERTEX_SHADER = R"GLSL(
+#version 330
+in vec3 vertexPosition;
+uniform mat4 mvp;
+void main() { gl_Position = mvp * vec4(vertexPosition, 1.0); }
+)GLSL";
+static const char* DEPTH_FRAGMENT_SHADER = R"GLSL(
+#version 330
+out vec4 finalColor;
+void main() { finalColor = vec4(vec3(gl_FragCoord.z), 1.0); }
+)GLSL";
+
+// Box micro-voxel per scatter: centro locale in celle, dimensioni in celle.
+struct ScatterBox { float x,y,z,sx,sy,sz; Color color; float sway; };
+static void scatterVariantBoxes(uint8_t v, std::vector<ScatterBox>& out) {
+    auto B=[&](float x,float y,float z,float sx,float sy,float sz,Color c,float sway){
+        out.push_back(ScatterBox{x,y,z,sx,sy,sz,c,sway}); };
+    Color g1={86,166,62,255}, g2={116,190,76,255}, g3={58,128,52,255};
+    Color stem={62,128,54,255}, wood={122,86,54,255}, stone={140,140,138,255};
+    switch(v){
+      case 0: case 1: case 2: case 23: {
+        float h=(v==1)?3.1f:((v==2)?2.2f:1.8f);
+        Color c=(v==2)?Color{196,168,92,255}:g1;
+        for(int i=0;i<6;i++){ float a=i*1.047f;
+            B(cosf(a)*.62f,h*.5f,sinf(a)*.62f,.52f,h,.52f,(i%2)?g2:c,1.f); }
+        if(v==23){ B(0,2.3f,0,.3f,1.4f,.3f,stem,1.f);
+            B(0,3.1f,0,.9f,.45f,.9f,Color{238,132,182,255},1.f); }
+        break; }
+      case 3: B(0,.8f,0,.3f,1.6f,.3f,stem,1.f);
+        B(-.6f,1.7f,0,1.f,.35f,1.f,g2,1.f); B(.6f,1.8f,.3f,1.f,.35f,1.f,g1,1.f);
+        B(0,1.9f,-.6f,1.f,.35f,1.f,g2,1.f); break;
+      case 4: for(int i=0;i<6;i++){ float a=i*1.047f;
+            for(int s=0;s<3;s++) B(cosf(a)*(.4f+s*.55f),.7f+s*.75f,sinf(a)*(.4f+s*.55f),
+                                   .8f,.3f,.8f,(s%2)?g2:g3,1.f); } break;
+      case 5: case 6: case 7: case 8: case 9: {
+        Color petal[5]={{214,64,62,255},{240,206,74,255},{150,92,210,255},{236,236,228,255},{238,132,182,255}};
+        B(0,1.1f,0,.32f,2.2f,.32f,stem,1.f);
+        B(-.55f,1.f,0,.9f,.3f,.55f,g2,1.f);
+        B(0,2.45f,0,1.55f,.6f,1.55f,petal[v-5],1.f);
+        B(0,2.75f,0,.55f,.35f,.55f,Color{250,214,92,255},1.f);
+        break; }
+      case 10: case 11:
+        for(int dy=0;dy<3;dy++) for(int dz=-1;dz<=1;dz++) for(int dx=-1;dx<=1;dx++){
+            if(dy==2&&abs(dx)+abs(dz)>1) continue;
+            B(dx*1.05f,.75f+dy*1.05f,dz*1.05f,1.15f,1.15f,1.15f,
+              ((dx+dz+dy)%3==0)?g2:g3,.35f); }
+        if(v==11){ B(-1.2f,2.2f,-1.2f,.5f,.5f,.5f,Color{206,52,58,255},.35f);
+                   B(1.2f,1.6f,1.1f,.5f,.5f,.5f,Color{206,52,58,255},.35f);
+                   B(.2f,3.2f,-.8f,.5f,.5f,.5f,Color{206,52,58,255},.35f); }
+        break;
+      case 12: B(0,.4f,0,2.2f,.8f,1.7f,stone,0.f); B(.4f,.9f,.2f,1.3f,.5f,1.1f,Color{158,158,154,255},0.f); break;
+      case 13: B(-.8f,.55f,0,1.5f,1.1f,1.4f,stone,0.f); B(.85f,.75f,.3f,1.6f,1.5f,1.5f,Color{126,126,124,255},0.f);
+               B(.1f,1.45f,-.4f,1.2f,.9f,1.1f,Color{158,158,154,255},0.f); break;
+      case 14: B(0,.65f,0,2.f,1.3f,1.8f,stone,0.f); B(-.4f,1.4f,.2f,1.4f,.45f,1.2f,Color{76,140,70,255},0.f); break;
+      case 15: B(0,.55f,0,.55f,1.1f,.55f,Color{238,226,200,255},.2f);
+               B(0,1.35f,0,1.6f,.65f,1.6f,Color{204,58,52,255},.2f); break;
+      case 16: for(int i=0;i<3;i++){ float ox=(i-1)*.9f;
+               B(ox,.5f,(i%2)*.5f,.45f,1.f,.45f,Color{220,240,230,255},.2f);
+               B(ox,1.2f,(i%2)*.5f,1.1f,.55f,1.1f,Color{84,214,196,255},.2f); } break;
+      case 17: for(int i=0;i<5;i++) B(cosf(i*1.7f)*.9f,.16f,sinf(i*1.7f)*.9f,1.f,.3f,.8f,
+                    (i%2)?Color{196,116,52,255}:Color{214,160,64,255},0.f); break;
+      case 18: for(int i=0;i<4;i++) B(-1.2f+i*.8f,.28f,(i%2)*.35f,.85f,.45f,.45f,wood,0.f); break;
+      case 19: for(int i=0;i<4;i++) B(cosf(i*1.9f)*.8f,.2f,sinf(i*1.9f)*.8f,1.2f,.4f,1.f,Color{70,136,66,255},0.f); break;
+      case 20: for(int i=0;i<5;i++){ float ox=(i-2)*.55f;
+               B(ox,1.9f,(i%2)*.5f,.3f,3.8f,.3f,Color{92,156,84,255},1.f);
+               B(ox,4.f,(i%2)*.5f,.5f,.9f,.5f,Color{128,92,58,255},1.f); } break;
+      case 21: for(int i=0;i<5;i++){ float ox=(i-2)*.6f;
+               B(ox,1.5f,(i%2)*.5f,.3f,3.f,.3f,Color{206,178,84,255},1.f);
+               B(ox,3.35f,(i%2)*.5f,.65f,1.f,.65f,Color{232,196,96,255},1.f); } break;
+      case 22: B(0,.6f,0,.3f,1.2f,.3f,stem,1.f);
+               B(-.55f,1.35f,0,1.f,.35f,.7f,g2,1.f); B(.55f,1.5f,0,1.f,.35f,.7f,g1,1.f); break;
+      default: B(0,.8f,0,1.f,1.6f,1.f,g1,1.f); break;
+    }
+}
+// Mesh scatter di un chunk (posizioni mondo, culling per chunk in draw)
+static Mesh buildScatterChunkMesh(int cx, int cz, int& outInstances) {
+    std::vector<float> verts, norms, uvs;
+    std::vector<unsigned char> cols;
+    std::vector<unsigned short> idxs;
+    outInstances = 0;
+    float x0 = cx * CHUNK_SIZE * CUBE_SIZE, x1 = x0 + CHUNK_SIZE * CUBE_SIZE;
+    float z0 = cz * CHUNK_SIZE * CUBE_SIZE, z1 = z0 + CHUNK_SIZE * CUBE_SIZE;
+    std::vector<ScatterBox> boxes;
+    for (const ScatterInstance& inst : gScatter) {
+        if (inst.base.x < x0 || inst.base.x >= x1 || inst.base.z < z0 || inst.base.z >= z1) continue;
+        outInstances++;
+        boxes.clear(); scatterVariantBoxes(inst.variant, boxes);
+        for (const ScatterBox& b : boxes) {
+            float cs = CUBE_SIZE * inst.scale;
+            Vector3 c = { inst.base.x + b.x * cs, inst.base.y + b.y * cs, inst.base.z + b.z * cs };
+            float hx = b.sx * cs * .5f, hy = b.sy * cs * .5f, hz = b.sz * cs * .5f;
+            float heightF = std::clamp((b.y + b.sy * .5f) / 3.2f, 0.f, 1.f) * b.sway;
+            static const float corner[8][3] = {{-1,-1,-1},{1,-1,-1},{1,1,-1},{-1,1,-1},
+                                               {-1,-1,1},{1,-1,1},{1,1,1},{-1,1,1}};
+            static const int faceIdx[6][4] = {{0,1,2,3},{5,4,7,6},{4,0,3,7},{1,5,6,2},{3,2,6,7},{4,5,1,0}};
+            static const float shade[6] = {.82f,.88f,.86f,.92f,1.f,.62f};
+            for (int f=0;f<6;f++) {
+                unsigned short baseIdx = (unsigned short)(verts.size()/3);
+                const int order[6]={0,1,2,0,2,3};
+                for(int k=0;k<6;k++) idxs.push_back(baseIdx+(unsigned short)order[k]);
+                for(int k=0;k<4;k++){
+                    const float* cn = corner[faceIdx[f][k]];
+                    verts.push_back(c.x+cn[0]*hx); verts.push_back(c.y+cn[1]*hy); verts.push_back(c.z+cn[2]*hz);
+                    norms.push_back(inst.base.x); norms.push_back(inst.base.y); norms.push_back(inst.base.z);
+                    uvs.push_back(inst.phase); uvs.push_back(heightF * (cn[1]>0?1.f:.35f));
+                    cols.push_back((unsigned char)std::clamp(b.color.r*shade[f],0.f,255.f));
+                    cols.push_back((unsigned char)std::clamp(b.color.g*shade[f],0.f,255.f));
+                    cols.push_back((unsigned char)std::clamp(b.color.b*shade[f],0.f,255.f));
+                    cols.push_back(255);
+                }
+            }
+        }
+    }
+    Mesh m = {0};
+    if (!verts.empty()) {
+        m.vertexCount = (int)(verts.size()/3);
+        m.triangleCount = (int)(idxs.size()/3);
+        m.vertices=(float*)MemAlloc(verts.size()*sizeof(float)); memcpy(m.vertices,verts.data(),verts.size()*sizeof(float));
+        m.normals=(float*)MemAlloc(norms.size()*sizeof(float)); memcpy(m.normals,norms.data(),norms.size()*sizeof(float));
+        m.texcoords=(float*)MemAlloc(uvs.size()*sizeof(float)); memcpy(m.texcoords,uvs.data(),uvs.size()*sizeof(float));
+        m.colors=(unsigned char*)MemAlloc(cols.size()); memcpy(m.colors,cols.data(),cols.size());
+        m.indices=(unsigned short*)MemAlloc(idxs.size()*sizeof(unsigned short)); memcpy(m.indices,idxs.data(),idxs.size()*sizeof(unsigned short));
+        UploadMesh(&m,false);
+    }
+    return m;
+}
+
 // ----------------------------------------------------------------------------
 // Entry point
 // ----------------------------------------------------------------------------
@@ -4016,7 +4827,7 @@ int main(int argc, char** argv) {
     uint32_t autotestSeed = 20261224u;
     const char* autotestShot = nullptr;
     const char* autotestFramesPrefix = nullptr;
-    const char* autotestView = nullptr; // edge|cave: viste deterministiche di verifica
+    const char* autotestView = nullptr; // edge|cave|village|forest|portal|water
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--autotest") == 0 && i + 1 < argc) autotestFrames = atoi(argv[++i]);
         else if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) autotestSeed = (uint32_t)strtoul(argv[++i], nullptr, 10);
@@ -4111,6 +4922,70 @@ int main(int argc, char** argv) {
                startNode.x, startNode.y, autotestSpawnHeight, bestScore);
     }
 
+
+    bool autotestSpotView = false;
+    if (autotest && autotestView) {
+        Vector2 spot{0,0}; float off = 0.0f; bool haveSpot = false;
+        if (strcmp(autotestView,"grove")==0 && !gVegClusters.empty()) {
+            spot = Vector2{gVegClusters[0].x, gVegClusters[0].z}; off = 46.0f; haveSpot = true;
+        } else if (strcmp(autotestView,"ruins")==0 && !gRuinClusters.empty()) {
+            spot = Vector2{gRuinClusters[std::min<size_t>(1, gRuinClusters.size()-1)].x, gRuinClusters[std::min<size_t>(1, gRuinClusters.size()-1)].z}; off = 34.0f; haveSpot = true;
+        } else if (strcmp(autotestView,"bridge")==0 && !gBridgeSpots.empty()) {
+            spot = gBridgeSpots[0]; off = 24.0f; haveSpot = true;
+        } else if (strcmp(autotestView,"water")==0 && !gLakeSpots.empty()) {
+            spot = gBridgeSpots.empty() ? gLakeSpots[0] : gBridgeSpots[0]; off = 29.0f; haveSpot = true;
+        }
+        if (haveSpot) {
+            for (int a = 0; a < 16 && !autotestSpotView; a++) {
+                float ang = 0.785f + (float)a * 0.3927f;
+                int x = (int)(spot.x + cosf(ang) * off), z = (int)(spot.y + sinf(ang) * off);
+                if (x < 40 || x >= WORLD_X - 40 || z < 40 || z >= WORLD_Z - 40) continue;
+                size_t idx = mapIdx(x, z);
+                if (shapeMask[idx] < 0.86f || terrainTopBlock(x, z) != SLOPE) continue;
+                bool clear = true;
+                for (int dz2 = -5; dz2 <= 5 && clear; dz2++) for (int dx2 = -5; dx2 <= 5; dx2++)
+                    if (decoOccupancy[mapIdx(x + dx2, z + dz2)]) clear = false;
+                if (!clear) continue;
+                startNode = Vector2{(float)x, (float)z};
+                autotestSpawnHeight = heightMap[idx];
+                autotestSpotView = true;
+            }
+            printf("AUTOTEST_SPOT %s spot=%.0f,%.0f spawn=%.0f,%.0f ok=%d scatter=%d\n",
+                   autotestView, spot.x, spot.y, startNode.x, startNode.y,
+                   autotestSpotView ? 1 : 0, (int)gScatter.size());
+        }
+    }
+    if (!autotestSpotView && autotest && autotestView && (strcmp(autotestView,"village")==0||strcmp(autotestView,"forest")==0||
+        strcmp(autotestView,"portal")==0||strcmp(autotestView,"water")==0||
+        strcmp(autotestView,"grove")==0||strcmp(autotestView,"ruins")==0||strcmp(autotestView,"bridge")==0)) {
+        int bestScore=-1;
+        for(int z=40;z<WORLD_Z-40;z+=2) for(int x=40;x<WORLD_X-40;x+=2){
+            size_t idx=mapIdx(x,z); int h=heightMap[idx];
+            if(h<=0||shapeMask[idx]<.86f||terrainTopBlock(x,z)!=SLOPE) continue;
+            int score=0;
+            for(int dz=-46;dz<=46;dz+=3) for(int dx=-46;dx<=46;dx+=3){
+                int nx=x+dx,nz=z+dz; if(nx<1||nx>=WORLD_X-1||nz<1||nz>=WORLD_Z-1) continue; size_t ni=mapIdx(nx,nz);
+                if(decoOccupancy[ni]) score+=2;
+                int nh=heightMap[ni];
+                for(int y=nh+1;y<std::min(WORLD_Y-1,nh+22);y+=2){
+                    uint8_t id=gridData[gridIdx(nx,y,nz)];
+                    if(strcmp(autotestView,"village")==0&&(id==PLASTER||id==ROOF_RED||id==CLOTH_BLUE||id==STONE_BRICK)) score+=6;
+                    if(strcmp(autotestView,"forest")==0&&(id==LEAVES||id==LEAVES_DARK||id==MOSS)) score+=3;
+                    if(strcmp(autotestView,"portal")==0&&(id==PORTAL||id==CRYSTAL_PURPLE)) score+=10;
+                    if(strcmp(autotestView,"water")==0&&(id==WATER||id==WATER_DEEP||id==WATER_FOAM)) score+=12;
+                    if(strcmp(autotestView,"grove")==0&&(id==LEAVES||id==LEAVES_DARK||id==LEAVES_LIGHT)) score+=4;
+                    if(strcmp(autotestView,"ruins")==0&&(id==STONE_BRICK||id==MOSS)) score+=5;
+                    if(strcmp(autotestView,"bridge")==0&&(id==WOOD||id==WOOD_DARK)) score+=3;
+                    if(strcmp(autotestView,"bridge")==0&&(id==WATER||id==WATER_FOAM)) score+=8;
+                }
+            }
+            if(strcmp(autotestView,"forest")==0&&biomeMap[idx]!=BIOME_FOREST) score-=200;
+            if(strcmp(autotestView,"portal")==0&&biomeMap[idx]!=BIOME_PORTAL) score-=200;
+            if(score>bestScore){bestScore=score;startNode={(float)x,(float)z};autotestSpawnHeight=h;}
+        }
+        printf("AUTOTEST_VIEW %s cell=%.0f,%.0f score=%d scatter=%d\n",autotestView,startNode.x,startNode.y,bestScore,(int)gScatter.size());
+    }
+
     Material material = LoadMaterialDefault();
     Shader fogShader = LoadShaderFromMemory(FOG_VERTEX_SHADER, FOG_FRAGMENT_SHADER);
     int fogCameraLoc = -1;
@@ -4141,6 +5016,26 @@ int main(int argc, char** argv) {
         fogLightColorLoc  = GetShaderLocation(fogShader, "lightColor[0]");
         fogLightRadiusLoc = GetShaderLocation(fogShader, "lightRadius[0]");
     }
+
+    Shader scatterShader = LoadShaderFromMemory(SCATTER_VERTEX_SHADER, SCATTER_FRAGMENT_SHADER);
+    Material scatterMaterial = LoadMaterialDefault();
+    if (scatterShader.id != 0) scatterMaterial.shader = scatterShader;
+    int scatterTimeLoc = GetShaderLocation(scatterShader, "time");
+    int scatterCameraLoc = GetShaderLocation(scatterShader, "cameraPosition");
+    Shader depthShader = LoadShaderFromMemory(DEPTH_VERTEX_SHADER, DEPTH_FRAGMENT_SHADER);
+    Material depthMaterial = LoadMaterialDefault();
+    if (depthShader.id != 0) depthMaterial.shader = depthShader;
+    RenderTexture2D shadowRT = LoadRenderTexture(512, 512);
+    int fogSunLoc = GetShaderLocation(fogShader, "sunDirection");
+    int fogShadowMapLoc = GetShaderLocation(fogShader, "shadowMap");
+    int fogLightVPLoc = GetShaderLocation(fogShader, "lightVP");
+    int fogShadowEnabledLoc = GetShaderLocation(fogShader, "shadowEnabled");
+    // Mesh scatter per chunk (solo chunk con istanze)
+    std::vector<Mesh> scatterMeshes((size_t)CHUNKS_X * CHUNKS_Z);
+    std::vector<int> scatterChunkInstances((size_t)CHUNKS_X * CHUNKS_Z, 0);
+    for (int cz=0;cz<CHUNKS_Z;cz++) for(int cx=0;cx<CHUNKS_X;cx++)
+        scatterMeshes[(size_t)cz*CHUNKS_X+cx] = buildScatterChunkMesh(cx,cz,scatterChunkInstances[(size_t)cz*CHUNKS_X+cx]);
+    printf("SCATTER instances=%d\n", (int)gScatter.size());
 
     // Personaggio allo spawn: due cubi blu impilati (uno sopra l'altro),
     // grandi come un voxel. position = punto ai piedi, sulla superficie del terreno.
@@ -4278,8 +5173,8 @@ int main(int argc, char** argv) {
 
         // Autotest: avanti con leggera curva e rotazione camera, come un
         // giocatore che esplora. Stesso input in ogni confronto prima/dopo.
-        if (autotest && autotestView && strcmp(autotestView, "cave") == 0) {
-            leftX = 0.0f; leftY = 0.0f; rightX = 0.0f;
+        if (autotest && autotestView && (strcmp(autotestView, "cave") == 0 || strcmp(autotestView, "grove") == 0 || strcmp(autotestView, "ruins") == 0 || strcmp(autotestView, "bridge") == 0 || strcmp(autotestView, "water") == 0)) {
+            leftX = 0.0f; leftY = 0.0f; rightX = 0.0f; // viste spot: fermo, animano acqua/vento
         } else if (autotest) {
             // Giro circolare attorno allo spawn: resta nella zona leggibile
             // invece di camminare dritto contro montagne e void.
@@ -4547,6 +5442,42 @@ int main(int argc, char** argv) {
                 SetShaderValue(fogShader, fogTimeLoc, &shaderTime, SHADER_UNIFORM_FLOAT);
         }
 
+        // Sole lento dinamico + shadow map morbida (PCF nello shader)
+        float sunAngle = 0.7f + (float)GetTime() * 0.01f;
+        Vector3 sunDir = Vector3Normalize(Vector3{ cosf(sunAngle)*0.55f, 0.85f, sinf(sunAngle)*0.45f });
+        if (fogSunLoc >= 0) { float sd[3]={sunDir.x,sunDir.y,sunDir.z};
+            SetShaderValue(fogShader, fogSunLoc, sd, SHADER_UNIFORM_VEC3); }
+        if (scatterTimeLoc >= 0) { float t=(float)GetTime();
+            SetShaderValue(scatterShader, scatterTimeLoc, &t, SHADER_UNIFORM_FLOAT); }
+        if (scatterCameraLoc >= 0) { float cp[3]={player.position.x,player.position.y,player.position.z};
+            SetShaderValue(scatterShader, scatterCameraLoc, cp, SHADER_UNIFORM_VEC3); }
+        {
+            Camera3D shadowCam = {0};
+            shadowCam.position = Vector3Add(player.position, Vector3Scale(sunDir, 4.0f));
+            shadowCam.target = player.position;
+            shadowCam.up = {0,1,0}; shadowCam.fovy = 4.2f;
+            shadowCam.projection = CAMERA_ORTHOGRAPHIC;
+            BeginTextureMode(shadowRT);
+                ClearBackground(WHITE);
+                BeginMode3D(shadowCam);
+                    Matrix lightView = GetCameraMatrix(shadowCam);
+                    Matrix lightProj = rlGetMatrixProjection();
+                    float chunkWorldS = CHUNK_SIZE * CUBE_SIZE;
+                    for (int cz=0;cz<CHUNKS_Z;cz++) for(int cx=0;cx<CHUNKS_X;cx++){
+                        const Chunk& ch=getChunk(cx,cz); if(!ch.hasMesh) continue;
+                        float dx=(cx+.5f)*chunkWorldS-player.position.x;
+                        float dz=(cz+.5f)*chunkWorldS-player.position.z;
+                        if(dx*dx+dz*dz>2.6f*2.6f) continue;
+                        DrawMesh(ch.mesh, depthMaterial, MatrixTranslate(cx*chunkWorldS,0,cz*chunkWorldS));
+                    }
+                EndMode3D();
+            EndTextureMode();
+            Matrix lightVP = MatrixMultiply(lightProj, lightView);
+            if (fogLightVPLoc >= 0) SetShaderValueMatrix(fogShader, fogLightVPLoc, lightVP);
+            if (fogShadowMapLoc >= 0) SetShaderValueTexture(fogShader, fogShadowMapLoc, shadowRT.texture);
+            if (fogShadowEnabledLoc >= 0) { int en=1;
+                SetShaderValue(fogShader, fogShadowEnabledLoc, &en, SHADER_UNIFORM_INT); }
+        }
         BeginTextureMode(renderTarget);
             ClearBackground(BLACK); // pulisce anche il depth del render target
             drawVoidGradient();
@@ -4585,6 +5516,21 @@ int main(int argc, char** argv) {
                     }
                 }
 
+                // Scatter leggero: culling chunk 2,15 unita', LOD+vento in shader
+                {
+                    float chunkWorld = CHUNK_SIZE * CUBE_SIZE;
+                    gScatterDrawnInstances = 0; gScatterDrawnVertices = 0;
+                    for (int cz=0;cz<CHUNKS_Z;cz++) for(int cx=0;cx<CHUNKS_X;cx++){
+                        size_t si=(size_t)cz*CHUNKS_X+cx;
+                        if(scatterMeshes[si].vertexCount==0) continue;
+                        float dx=(cx+.5f)*chunkWorld-player.position.x;
+                        float dz=(cz+.5f)*chunkWorld-player.position.z;
+                        if(dx*dx+dz*dz>2.3f*2.3f) continue;
+                        DrawMesh(scatterMeshes[si], scatterMaterial, MatrixIdentity());
+                        gScatterDrawnInstances += scatterChunkInstances[si];
+                        gScatterDrawnVertices += scatterMeshes[si].vertexCount;
+                    }
+                }
                 // Personaggio: due cubi blu impilati, uno sopra l'altro,
                 // ognuno grande il doppio di un cubo della terra
                 Vector3 bottomCubeCenter = { player.position.x, playerVisualY + PLAYER_CUBE_SIZE * 0.5f, player.position.z };
