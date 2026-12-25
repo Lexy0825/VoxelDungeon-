@@ -40,7 +40,7 @@ constexpr int   BASE_Z     = 1280;
 
 constexpr int   MAX_REBUILD_PER_FRAME = 24; // limite mesh ricostruite per frame
 constexpr float REBUILD_BUDGET_MS     = 10.0f; // budget tempo rebuild mesh per frame
-constexpr float DRAW_DISTANCE         = 5.0f; // oltre: solo nebbia, chunk non disegnati
+constexpr float DRAW_DISTANCE         = 6.5f; // oltre: solo nebbia, chunk non disegnati
 
 // Parametri principali del terreno. Sono raggruppati qui per poter tarare
 // la mappa senza cercare numeri sparsi nella generazione.
@@ -55,8 +55,8 @@ constexpr int   YELLOW_START_VOXELS      = 36;    // YELLOW_START_HEIGHT * HEIGH
 constexpr float YELLOW_SLOPE_VOXELS      = 0.62f; // sopra questa pendenza la superficie diventa gialla
 constexpr int   WORLD_Y_OFFSET           = 40;    // isola sospesa sopra il livello della nebbia
 constexpr int   VOID_PEAK_COUNT          = 48;   // picchi rocciosi decorativi nel void
-constexpr float FOG_TOP_Y                = 0.34f; // quota centrale della nebbia (unita' mondo)
-constexpr float FOG_HEIGHT_FALLOFF       = 12.0f; // rapidita' della transizione verticale
+constexpr float FOG_TOP_Y                = 0.42f; // quota centrale della nebbia (unita' mondo)
+constexpr float FOG_HEIGHT_FALLOFF       = 5.0f;  // transizione verticale ampia, niente tagli netti
 constexpr float FOG_DISTANCE_DENSITY     = 0.035f;// nebbia esponenziale con la distanza
 
 // ----------------------------------------------------------------------------
@@ -2167,10 +2167,17 @@ static void placeCrystalCluster(int x, int z, uint32_t seed, bool purple, float 
         int h = (i == 0) ? (int)(rng.range(6.0f, 10.0f) * scale) : (int)(rng.range(2.0f, 5.0f) * scale);
         h = std::max(2, std::min(h, 22));
         int baseH = std::max(1, h / 3);
-        // base piu' larga (2x2)
-        for (int dy = 0; dy < baseH; dy++) {
-            decoSet(px, ty + 1 + dy, pz, mat); decoSet(px + 1, ty + 1 + dy, pz, mat);
-            decoSet(px, ty + 1 + dy, pz + 1, mat); decoSet(px + 1, ty + 1 + dy, pz + 1, mat);
+        // Base 2x2 solo su colonne con terreno solido: se una colonna vicina
+        // e' piu' bassa, il cristallo scende fino ad appoggiarsi; se sotto
+        // c'e' void o un salto eccessivo, quella colonna viene scartata.
+        for (int dz = 0; dz <= 1; dz++) for (int dx = 0; dx <= 1; dx++) {
+            int bx = px + dx, bz = pz + dz;
+            uint8_t btop = terrainTopBlock(bx, bz);
+            if (btop != SLOPE && btop != PEAK) continue;
+            int bty = heightMap[mapIdx(bx, bz)];
+            if (ty - bty > 8) continue;
+            int startY = std::min(ty, bty) + 1;
+            for (int y = startY; y <= ty + baseH; y++) decoSet(bx, y, bz, mat);
         }
         // punta piu' stretta (1x1) con spostamento a gradino
         int tipX = px + ((rng.f() < 0.5f) ? 1 : 0);
@@ -2188,8 +2195,33 @@ static void placeCrystalCluster(int x, int z, uint32_t seed, bool purple, float 
     decoStats.crystals++;
 }
 
+// Verifica che un'impronta 3x3 abbia un appoggio solido entro 6 voxel.
+// Le colonne piu' basse ricevono un pilastro di sostegno; sopra void o
+// salti maggiori la decorazione non viene piazzata affatto.
+static bool supportFootprint3x3(int x, int topY, int z) {
+    for (int dz = 0; dz < 3; dz++) for (int dx = 0; dx < 3; dx++) {
+        int bx = x + dx, bz = z + dz;
+        if (!inWorld(bx, topY, bz)) return false;
+        if (gridData[gridIdx(bx, topY, bz)] != AIR) continue;
+        int supportY = -1;
+        for (int y = topY - 1; y >= std::max(1, topY - 6); y--) {
+            if (gridData[gridIdx(bx, y, bz)] != AIR) { supportY = y; break; }
+        }
+        if (supportY < 0) return false;
+    }
+    for (int dz = 0; dz < 3; dz++) for (int dx = 0; dx < 3; dx++) {
+        int bx = x + dx, bz = z + dz;
+        for (int y = topY; y >= std::max(1, topY - 6); y--) {
+            if (gridData[gridIdx(bx, y, bz)] != AIR) break;
+            decoSet(bx, y, bz, WOOD_DARK);
+        }
+    }
+    return true;
+}
+
 // Cassa in legno 3x3x3 con bordi piu' scuri, appoggiata a topY
 static void placeCrate(int x, int topY, int z) {
+    if (!supportFootprint3x3(x, topY, z)) return;
     for (int dy = 0; dy < 3; dy++) for (int dz = 0; dz < 3; dz++) for (int dx = 0; dx < 3; dx++) {
         bool edge = (dx == 0 || dx == 2 || dz == 0 || dz == 2 || dy == 0 || dy == 2);
         decoSet(x + dx, topY + 1 + dy, z + dz, edge ? WOOD_DARK : WOOD);
@@ -2200,6 +2232,7 @@ static void placeCrate(int x, int topY, int z) {
 
 // Barile voxel a gradini (3x3, angoli smussati, fasce in metallo)
 static void placeBarrel(int x, int topY, int z) {
+    if (!supportFootprint3x3(x, topY, z)) return;
     for (int dy = 0; dy <= 4; dy++) for (int dz = 0; dz <= 2; dz++) for (int dx = 0; dx <= 2; dx++) {
         if ((dy == 0 || dy == 4) && (dx == 0 || dx == 2) && (dz == 0 || dz == 2)) continue;
         uint8_t b = (dy == 1 || dy == 3) ? METAL_DARK : WOOD;
@@ -3559,7 +3592,7 @@ static void buildChunkMesh(int cx, int cz) {
         unsigned char r = (unsigned char)std::clamp(base.r * shade, 0.0f, 255.0f);
         unsigned char g = (unsigned char)std::clamp(base.g * shade, 0.0f, 255.0f);
         unsigned char b = (unsigned char)std::clamp(base.b * shade, 0.0f, 255.0f);
-        unsigned char a = emissive ? 200 : ((id == WATER) ? 140 : 255);
+        unsigned char a = emissive ? 200 : ((id == WATER) ? 140 : ((id == VOID_PEAK || id == VOID_ROCK) ? 80 : 255));
         return ((uint32_t)r << 24) | ((uint32_t)g << 16) | ((uint32_t)b << 8) | a;
     };
 
@@ -3595,23 +3628,11 @@ static void buildChunkMesh(int cx, int cz) {
                             if (nid != AIR && nid != GRASS_TUFT) continue;
                         }
                     }
-                    // Shell culling: sotto la superficie servono solo i primi
-                    // strati di scogliera. Il resto (sottosuolo, grotte lontane,
-                    // fondo isola) era milioni di facce invisibili che
-                    // affossavano FPS e frame pacing.
-                    if (vid <= VOID_ROCK) {
-                        int surf = heightMap[mapIdx(x, z)];
-                        if (surf > 0) {
-                            if (y < surf - 9) continue;
-                            if (F.dy < 0 && y < surf - 1) continue;
-                            if (F.dy == 0) {
-                                int nx2 = std::clamp(x + F.dx, 0, WORLD_X - 1);
-                                int nz2 = std::clamp(z + F.dz, 0, WORLD_Z - 1);
-                                int nsurf = heightMap[mapIdx(nx2, nz2)];
-                                if (y < std::min(surf, nsurf) - 7) continue;
-                            }
-                        }
-                    }
+                    // Nessun shell culling: ogni faccia esposta verso aria puo'
+                    // essere parete/pavimento di grotta o bordo isola. Rimoverla
+                    // apriva buchi neri nel terreno e lasciava decorazioni
+                    // sospese sopra il void. Il greedy meshing tiene basso
+                    // il numero di vertici senza cancellare geometria visibile.
                     mask[(size_t)v * uCount + u] = faceColorKey(x, y, z, F);
                 }
             }
@@ -3909,8 +3930,9 @@ void main()
     // Il canale alpha del colore vertice distingue i materiali speciali:
     // alpha 255 = normale, alpha 200 = emissivo, alpha 140 = acqua.
     float alpha = fragColor.a;
-    bool emissive = (alpha > 0.6 && alpha < 0.95);
-    bool water = (alpha <= 0.6);
+    bool emissive = (alpha > 0.68 && alpha < 0.95);
+    bool water = (alpha > 0.45 && alpha <= 0.68);
+    bool voidPeak = (alpha <= 0.45);
 
     vec3 base = fragColor.rgb;
     // Acqua: piccola variazione di luminosita' nel tempo (superficie animata)
@@ -3935,8 +3957,38 @@ void main()
     }
     lit = min(lit, vec3(1.0));
 
-    float fogFactor = clamp(max(distanceFog, heightFog * 0.88) * wisps, 0.0, 0.92);
-    vec3 color = mix(lit, fogColor, fogFactor);
+    // Stesso gradiente matematico dello sfondo void (render target
+    // 1920x1080): la nebbia deve sfumare verso quel colore, non verso un
+    // azzurro piatto, altrimenti la silhouette dei coni resta visibile.
+    vec2 screenUv = gl_FragCoord.xy / vec2(1920.0, 1080.0);
+    float bgT = 1.0 - screenUv.y;
+    vec3 bgTop = vec3(3.0, 7.0, 18.0) / 255.0;
+    vec3 bgHorizon = fogColor;
+    vec3 bgBottom = vec3(5.0, 12.0, 26.0) / 255.0;
+    vec3 background = (bgT < 0.58)
+        ? mix(bgTop, bgHorizon, pow(bgT / 0.58, 1.65))
+        : mix(bgHorizon, bgBottom, pow((bgT - 0.58) / 0.42, 1.25));
+    float haloDist = length((screenUv - vec2(0.5, 0.54)) * vec2(1920.0, 1080.0));
+    float halo = clamp(1.0 - haloDist / 1382.0, 0.0, 1.0) * (42.0 / 255.0);
+    background = mix(background, vec3(82.0, 122.0, 158.0) / 255.0, halo);
+
+    if (voidPeak) {
+        // Dissolvenza ampia per altezza: base completamente nel void,
+        // parte centrale sfumata, cima leggibile. Il discard finale evita
+        // il bordo netto della geometria alla base del cono.
+        float heightFade = 1.0 - smoothstep(0.03, 0.62, fragPosition.y);
+        float fade = clamp(max(heightFade, distanceFog), 0.0, 1.0);
+        if (fade > 0.985) discard;
+        vec3 color = mix(lit, background, pow(fade, 0.85));
+        finalColor = vec4(color, 1.0);
+        return;
+    }
+
+    // Dissolvenza prima del limite di disegno chunk (6.5 unita'): senza,
+    // il terreno lontano termina con un taglio netto nella mappa.
+    float drawFade = smoothstep(3.8, 5.9, dist);
+    float fogFactor = clamp(max(max(distanceFog, drawFade), heightFog * 0.96) * wisps, 0.0, 0.98);
+    vec3 color = mix(lit, background, fogFactor);
     finalColor = vec4(color, 1.0);
 }
 )GLSL";
@@ -3964,11 +4016,13 @@ int main(int argc, char** argv) {
     uint32_t autotestSeed = 20261224u;
     const char* autotestShot = nullptr;
     const char* autotestFramesPrefix = nullptr;
+    const char* autotestView = nullptr; // edge|cave: viste deterministiche di verifica
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--autotest") == 0 && i + 1 < argc) autotestFrames = atoi(argv[++i]);
         else if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) autotestSeed = (uint32_t)strtoul(argv[++i], nullptr, 10);
         else if (strcmp(argv[i], "--shot") == 0 && i + 1 < argc) autotestShot = argv[++i];
         else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) autotestFramesPrefix = argv[++i];
+        else if (strcmp(argv[i], "--view") == 0 && i + 1 < argc) autotestView = argv[++i];
     }
     const bool autotest = autotestFrames > 0;
 
@@ -3992,6 +4046,70 @@ int main(int argc, char** argv) {
 
     Vector2 startNode = { WORLD_X * 0.5f, WORLD_Z * 0.5f };
     generateWorld(seed, startNode);
+
+    int autotestSpawnHeight = -1;
+    if (autotest && autotestView && strcmp(autotestView, "edge") == 0) {
+        // Bordo isola con void e picchi nella direzione di vista iniziale:
+        // verifica dissolvenza coni e chiusura scogliera.
+        int bestScore = -1;
+        for (int z = 40; z < WORLD_Z - 180; z += 2) for (int x = 40; x < WORLD_X - 180; x += 2) {
+            int h = heightMap[mapIdx(x, z)];
+            if (h <= 0 || h > 62 || shapeMask[mapIdx(x, z)] < 0.5f) continue;
+            bool blocked = false;
+            for (int dz = -80; dz <= 0 && !blocked; dz += 8) for (int dx = 0; dx <= 80; dx += 8) {
+                if (heightMap[mapIdx(x + dx, z + dz)] > h + 12) blocked = true;
+            }
+            if (blocked) continue;
+            int voidCells = 0, peakCells = 0;
+            for (int dz = -160; dz <= 20; dz += 8) for (int dx = -20; dx <= 160; dx += 8) {
+                int nx = x + dx, nz = z + dz;
+                if (nx < 0 || nx >= WORLD_X || nz < 0 || nz >= WORLD_Z) continue;
+                if (heightMap[mapIdx(nx, nz)] <= 0) voidCells++;
+                for (int y = 24; y < WORLD_Y - 2; y += 8) {
+                    uint8_t id = gridData[gridIdx(nx, y, nz)];
+                    if (id == VOID_PEAK || id == VOID_ROCK) { peakCells++; break; }
+                }
+            }
+            if (voidCells < 120 || peakCells < 8) continue;
+            int score = peakCells * 4 + voidCells;
+            if (score > bestScore) {
+                bestScore = score;
+                startNode = { (float)x, (float)z };
+                autotestSpawnHeight = h;
+            }
+        }
+        printf("AUTOTEST_VIEW edge cell=%.0f,%.0f score=%d\n", startNode.x, startNode.y, bestScore);
+    } else if (autotest && autotestView && strcmp(autotestView, "cave") == 0) {
+        // Pavimento di grotta sotto la superficie: verifica pareti/fondo
+        // e decorazioni appoggiate, senza buchi verso il void.
+        int bestScore = -1;
+        for (int z = 20; z < WORLD_Z - 20; z += 2) for (int x = 20; x < WORLD_X - 20; x += 2) {
+            int surf = heightMap[mapIdx(x, z)];
+            if (surf < 70) continue;
+            for (int y = surf - 16; y >= 14; y--) {
+                if (gridData[gridIdx(x, y, z)] != AIR) continue;
+                if (gridData[gridIdx(x, y - 1, z)] == AIR) continue;
+                if (gridData[gridIdx(x, y + 1, z)] != AIR) continue;
+                int airCells = 0, decoCells = 0;
+                for (int dz = -14; dz <= 14; dz += 2) for (int dx = -14; dx <= 14; dx += 2) {
+                    for (int dy = 0; dy <= 8; dy += 2) {
+                        uint8_t id = gridData[gridIdx(x + dx, y + dy, z + dz)];
+                        if (id == AIR) airCells++;
+                        else if (id > VOID_ROCK) decoCells++;
+                    }
+                }
+                int score = airCells + decoCells * 12;
+                if (score > bestScore) {
+                    bestScore = score;
+                    startNode = { (float)x, (float)z };
+                    autotestSpawnHeight = y - 1;
+                }
+                break;
+            }
+        }
+        printf("AUTOTEST_VIEW cave cell=%.0f,%.0f floor=%d score=%d\n",
+               startNode.x, startNode.y, autotestSpawnHeight, bestScore);
+    }
 
     Material material = LoadMaterialDefault();
     Shader fogShader = LoadShaderFromMemory(FOG_VERTEX_SHADER, FOG_FRAGMENT_SHADER);
@@ -4028,7 +4146,9 @@ int main(int argc, char** argv) {
     // grandi come un voxel. position = punto ai piedi, sulla superficie del terreno.
     int spawnCellX = std::clamp((int)startNode.x, 0, WORLD_X - 1);
     int spawnCellZ = std::clamp((int)startNode.y, 0, WORLD_Z - 1);
-    int spawnHeight = std::max(1, heightMap[mapIdx(spawnCellX, spawnCellZ)]);
+    int spawnHeight = (autotestSpawnHeight >= 0) ? autotestSpawnHeight
+        : std::max(1, heightMap[mapIdx(spawnCellX, spawnCellZ)]);
+    spawnHeight = std::max(1, spawnHeight);
     Player player;
     player.position = {
         startNode.x * CUBE_SIZE,
@@ -4042,7 +4162,8 @@ int main(int argc, char** argv) {
     // Il movimento e' relativo alla camera, come in un dungeon isometrico;
     // il personaggio ruota verso la direzione in cui si muove.
     float cameraYaw = CAMERA_INITIAL_YAW;
-    float cameraDistance = CAMERA_INITIAL_DISTANCE;
+    float cameraDistance = (autotest && autotestView && strcmp(autotestView, "cave") == 0)
+        ? 0.85f : CAMERA_INITIAL_DISTANCE;
     Vector3 cameraTarget = { player.position.x, player.position.y + PLAYER_CUBE_SIZE, player.position.z };
 
     Camera3D camera = { 0 };
@@ -4157,7 +4278,9 @@ int main(int argc, char** argv) {
 
         // Autotest: avanti con leggera curva e rotazione camera, come un
         // giocatore che esplora. Stesso input in ogni confronto prima/dopo.
-        if (autotest) {
+        if (autotest && autotestView && strcmp(autotestView, "cave") == 0) {
+            leftX = 0.0f; leftY = 0.0f; rightX = 0.0f;
+        } else if (autotest) {
             // Giro circolare attorno allo spawn: resta nella zona leggibile
             // invece di camminare dritto contro montagne e void.
             float t = (float)autotestFrame / 60.0f;
@@ -4176,8 +4299,10 @@ int main(int argc, char** argv) {
         float zoomInput = 0.0f;
         if (IsGamepadButtonDown(0, GAMEPAD_BUTTON_LEFT_FACE_UP))   zoomInput += 1.0f;
         if (IsGamepadButtonDown(0, GAMEPAD_BUTTON_LEFT_FACE_DOWN)) zoomInput -= 1.0f;
+        float minCameraDistance = (autotest && autotestView && strcmp(autotestView, "cave") == 0)
+            ? 0.85f : CAMERA_MIN_DISTANCE;
         cameraDistance = std::clamp(cameraDistance - zoomInput * CAMERA_ZOOM_SPEED * dt,
-                                    CAMERA_MIN_DISTANCE, CAMERA_MAX_DISTANCE);
+                                    minCameraDistance, CAMERA_MAX_DISTANCE);
 
         // --- Movimento relativo alla camera isometrica ---
         float forwardX = sinf(cameraYaw);
@@ -4263,7 +4388,8 @@ int main(int argc, char** argv) {
 
         // Il personaggio segue l'altezza del terreno nel punto in cui si trova
         float groundY = player.position.y;
-        if (groundHeightAtWorld(player.position.x, player.position.z, groundY)) {
+        bool caveView = autotest && autotestView && strcmp(autotestView, "cave") == 0;
+        if (!caveView && groundHeightAtWorld(player.position.x, player.position.z, groundY)) {
             player.position.y = groundY;
         }
 
