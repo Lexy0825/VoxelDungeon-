@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstdarg>
+#include <unordered_map>
 #include "debug_shared.h"
 
 // ----------------------------------------------------------------------------
@@ -63,13 +64,18 @@ constexpr float FOG_DISTANCE_DENSITY     = 0.035f;// nebbia esponenziale con la 
 // Parametri di decorazioni, luci e VFX (sezione config, tutti tarabili qui)
 // ----------------------------------------------------------------------------
 constexpr float DECORATION_DENSITY    = 1.0f;   // densita' globale decorazioni (0..1)
-constexpr float GRASS_DENSITY         = 0.55f;  // densita' ciuffi d'erba sul verde
-constexpr float FLOWER_DENSITY        = 0.14f;  // densita' fiori sul verde
+constexpr float GRASS_DENSITY         = 0.38f;  // densita' ciuffi d'erba sul verde
+constexpr float FLOWER_DENSITY        = 0.065f;  // densita' fiori sul verde
 constexpr float TREE_DENSITY          = 1.0f;   // densita' alberi (0..1)
 constexpr float ROCK_DENSITY          = 1.0f;   // densita' massi e rocce
 constexpr float CRYSTAL_DENSITY       = 1.0f;   // densita' cristalli
-constexpr float LANTERN_SPACING       = 70.0f;  // distanza (celle) tra lanterne sul percorso
+constexpr float LANTERN_SPACING       = 52.0f;  // distanza (celle) tra lanterne sul percorso
 constexpr int   MAX_STATIC_DECORATION_VOXELS = 450000; // budget voxel decorativi statici
+constexpr int   SMALL_PROP_DIV        = 8;      // prop piccoli: micro-voxel 1/8 del terreno
+constexpr int   SMALL_PROP_LOD_DIV    = 4;      // LOD lontano prop piccoli: 1/4
+constexpr int   MAX_SMALL_PROP_INSTANCES = 6500; // budget istanze dettaglio contestuali
+constexpr float SMALL_PROP_NEAR_DIST  = 1.38f;  // entro: mesh 1/8; oltre: LOD 1/4
+constexpr float SMALL_PROP_DRAW_DIST  = 2.30f;  // culling chunk prop piccoli/scatter
 constexpr int   MAX_PARTICLES         = 800;    // particelle dinamiche attive massime
 constexpr int   MAX_FAKE_LIGHTS       = 16;     // luci finte massime nello shader
 constexpr bool  ENABLE_VFX            = false; // particelle 2D: scintillio/confetti in movimento   // particelle e blob shadow attivi
@@ -80,11 +86,11 @@ constexpr float PLAYER_MOVE_SPEED       = 0.48f; // velocita' massima (unita' mo
 constexpr float PLAYER_ACCEL_RATE       = 7.0f;  // morbidezza di partenza/arresto
 constexpr float PLAYER_TURN_SPEED       = 2.5f;  // velocita' rotazione personaggio (rad/s)
 constexpr int   PLAYER_MAX_STEP_UP      = 2;     // massimo dislivello scalabile (in voxel)
-constexpr float CAMERA_INITIAL_DISTANCE = 2.10f;  // distanza iniziale (voxel piu' leggibili)
+constexpr float CAMERA_INITIAL_DISTANCE = 2.24f;  // distanza iniziale (voxel piu' leggibili)
 constexpr float CAMERA_MIN_DISTANCE     = 1.35f;  // zoom minimo (camera piu' vicina)
-constexpr float CAMERA_MAX_DISTANCE     = 2.8f;  // zoom massimo (camera piu' lontana)
+constexpr float CAMERA_MAX_DISTANCE     = 3.1f;  // zoom massimo (camera piu' lontana)
 constexpr float CAMERA_ZOOM_SPEED       = 2.0f;  // velocita' zoom col D-pad (unita'/s)
-constexpr float CAMERA_PITCH            = 0.78f; // vista isometrica dall'alto, stile dungeon
+constexpr float CAMERA_PITCH            = 0.70f; // diorama basso stile Minecraft Dungeons: facce, cliffs e strutture leggibili
 constexpr float CAMERA_INITIAL_YAW      = 0.7853982f; // diagonale isometrica iniziale
 constexpr float CAMERA_TURN_SPEED       = 1.8f;  // rotazione camera con stick destro / Q-E
 constexpr float MOVE_STICK_DEADZONE     = 0.15f; // zona morta stick sinistro
@@ -114,7 +120,18 @@ enum BlockId : uint8_t {
     WINDOW_GLOW = 42, PRODUCE_RED = 43, PRODUCE_YELLOW = 44,
     PLASTER = 45, STONE_BRICK = 46, GLASS = 47, ROOF_DARK = 48,
     CLOTH_BLUE = 49, HAY = 50, CLAY = 51, FLOWER_PURPLE = 52, FLOWER_PINK = 53,
-    WATER_DEEP = 54, WATER_FOAM = 55, SAND = 56
+    WATER_DEEP = 54, WATER_FOAM = 55, SAND = 56,
+    // Materiali prop complesse: varianti per usura, giunti e dettagli
+    // strutturali. Stessa griglia voxel, silhouette chunky invariata.
+    WOOD_LIGHT = 57, WOOD_WEATHERED = 58, ROPE = 59, IRON = 60, BRASS = 61,
+    STONE_LIGHT = 62, STONE_WORN = 63, MORTAR = 64, TILE_LIGHT = 65,
+    TILE_DARK = 66, PLASTER_WORN = 67, FABRIC_GREEN = 68, FABRIC_PURPLE = 69,
+    LEATHER = 70, EMBER = 71, ASH = 72, ORE = 73, BARK = 74, LEAF_FRUIT = 75,
+    WINDOW_AMBER = 76, WINDOW_CORE = 77, PORTAL_CORE = 78,
+    CLOUD = 79, SNOW = 80,
+    // Castello nel void: materiali animati in shader (texcoord dungeon)
+    BANNER_PURPLE = 81, BANNER_GOLD = 82, CLOUD_SOFT = 83,
+    WATERFALL = 84, LEAVES_VOID = 85, LEAVES_VOID_PINK = 86
 };
 
 // Biomi della mappa (Fase B): uno per colonna, transizioni graduali col rumore.
@@ -230,8 +247,14 @@ static inline size_t mapIdx(int x, int z) {
 struct Chunk {
     bool isDirty = true;  // true se la mesh va ricostruita
     bool hasMesh = false; // true se esiste una mesh caricata
-    Mesh mesh    = { 0 }; // mesh raylib del chunk
+    Mesh mesh    = { 0 }; // mesh raylib del chunk (terreno + prop non micro)
     int vertexCount = 0;  // vertici mesh (statistica rendering)
+    // Prop complesse ricreate in micro-voxel 1/4: mesh separate (split a
+    // 15000 quad per non superare gli indici a 16 bit), stessa culling.
+    std::vector<Mesh> microMeshes;
+    int microVertexCount = 0;
+    int microQuadCount = 0;
+    int microRawFaces = 0;
 };
 
 static std::vector<Chunk> chunks;
@@ -1735,7 +1758,8 @@ static inline float hash3D(int x, int y, int z, uint32_t seed) {
 static inline bool isEmissiveBlock(uint8_t id) {
     switch (id) {
         case CRYSTAL_CYAN: case CRYSTAL_PURPLE: case CRYSTAL_BLUE: case LAVA:
-        case LANTERN: case PORTAL: case MUSHROOM_GLOW: case WINDOW_GLOW: return true;
+        case LANTERN: case PORTAL: case PORTAL_CORE: case MUSHROOM_GLOW:
+        case WINDOW_GLOW: case WINDOW_AMBER: case WINDOW_CORE: case EMBER: return true;
         default: return false;
     }
 }
@@ -1743,20 +1767,20 @@ static inline bool isEmissiveBlock(uint8_t id) {
 // Colori base della palette artistica dei materiali decorativi
 static Color artisticPalette(uint8_t id) {
     switch (id) {
-        case PATH_DIRT:       return Color{ 138, 106, 72, 255 };
-        case PATH_STONE:      return Color{ 158, 146, 124, 255 };
-        case GRASS:           return Color{ 74, 138, 62, 255 };
-        case GRASS_DARK:      return Color{ 64, 116, 54, 255 };
-        case MOSS:            return Color{ 92, 140, 66, 255 };
-        case ROCK:            return Color{ 132, 126, 118, 255 };
-        case ROCK_DARK:       return Color{ 92, 88, 86, 255 };
-        case CLIFF:           return Color{ 152, 112, 80, 255 };
-        case WOOD:            return Color{ 138, 98, 60, 255 };
-        case WOOD_DARK:       return Color{ 92, 62, 40, 255 };
-        case LEAVES:          return Color{ 74, 148, 62, 255 };
-        case LEAVES_DARK:     return Color{ 46, 102, 46, 255 };
-        case LEAVES_LIGHT:    return Color{ 116, 182, 78, 255 };
-        case LEAVES_PINK:     return Color{ 228, 128, 168, 255 };
+        case PATH_DIRT:       return Color{ 148, 110, 70, 255 };
+        case PATH_STONE:      return Color{ 162, 146, 120, 255 };
+        case GRASS:           return Color{ 62, 128, 52, 255 };
+        case GRASS_DARK:      return Color{ 42, 96, 44, 255 };
+        case MOSS:            return Color{ 78, 128, 58, 255 };
+        case ROCK:            return Color{ 128, 116, 104, 255 };
+        case ROCK_DARK:       return Color{ 82, 72, 72, 255 };
+        case CLIFF:           return Color{ 146, 98, 70, 255 };
+        case WOOD:            return Color{ 128, 84, 46, 255 };
+        case WOOD_DARK:       return Color{ 78, 50, 30, 255 };
+        case LEAVES:          return Color{ 52, 124, 48, 255 };
+        case LEAVES_DARK:     return Color{ 30, 82, 38, 255 };
+        case LEAVES_LIGHT:    return Color{ 96, 162, 62, 255 };
+        case LEAVES_PINK:     return Color{ 214, 112, 156, 255 };
         case LEAVES_PINK_LIGHT: return Color{ 248, 180, 204, 255 };
         case LEAVES_PINK_DARK:  return Color{ 196, 96, 140, 255 };
         case FLOWER_RED:      return Color{ 214, 64, 62, 255 };
@@ -1766,23 +1790,34 @@ static Color artisticPalette(uint8_t id) {
         case CRYSTAL_PURPLE:  return Color{ 168, 92, 232, 255 };
         case CRYSTAL_BLUE:    return Color{ 96, 180, 248, 255 };
         case LAVA:            return Color{ 240, 110, 36, 255 };
-        case WATER:           return Color{ 64, 132, 196, 255 };
+        case WATER:           return Color{ 38, 122, 168, 255 };
         case LANTERN:         return Color{ 255, 214, 124, 255 };
         case PORTAL:          return Color{ 164, 76, 238, 255 };
-        case ROOF_RED:        return Color{ 192, 62, 52, 255 };
+        case ROOF_RED:        return Color{ 176, 54, 44, 255 };
         case FABRIC_RED:      return Color{ 200, 58, 54, 255 };
         case FABRIC_WHITE:    return Color{ 232, 226, 214, 255 };
         case METAL_DARK:      return Color{ 78, 82, 92, 255 };
-        case GRASS_TUFT:      return Color{ 120, 180, 76, 255 };
+        case GRASS_TUFT:      return Color{ 92, 156, 58, 255 };
         case VINE:            return Color{ 54, 112, 52, 255 };
         case FARM_SOIL:       return Color{ 104, 74, 50, 255 };
         case CROP:            return Color{ 190, 168, 68, 255 };
         case MUSHROOM_GLOW:   return Color{ 120, 224, 196, 255 };
-        case WINDOW_GLOW:     return Color{ 255, 214, 132, 255 };
+        case WINDOW_GLOW:     return Color{ 255, 190, 96, 255 };
+        case WINDOW_AMBER:    return Color{ 255, 154, 52, 255 };
+        case WINDOW_CORE:     return Color{ 255, 232, 164, 255 };
+        case PORTAL_CORE:     return Color{ 226, 170, 255, 255 };
+        case CLOUD:           return Color{ 246, 248, 255, 255 };
+        case BANNER_PURPLE:   return Color{ 104, 52, 156, 255 };
+        case BANNER_GOLD:     return Color{ 226, 170, 62, 255 };
+        case CLOUD_SOFT:      return Color{ 238, 242, 255, 255 };
+        case WATERFALL:       return Color{ 92, 196, 238, 255 };
+        case LEAVES_VOID:     return Color{ 54, 138, 62, 255 };
+        case LEAVES_VOID_PINK:return Color{ 226, 112, 158, 255 };
+        case SNOW:            return Color{ 238, 246, 255, 255 };
         case PRODUCE_RED:     return Color{ 206, 72, 52, 255 };
         case PRODUCE_YELLOW:  return Color{ 238, 196, 64, 255 };
-        case PLASTER:         return Color{ 232, 216, 188, 255 };
-        case STONE_BRICK:     return Color{ 150, 148, 146, 255 };
+        case PLASTER:         return Color{ 238, 214, 172, 255 };
+        case STONE_BRICK:     return Color{ 142, 132, 122, 255 };
         case GLASS:           return Color{ 150, 214, 226, 255 };
         case ROOF_DARK:       return Color{ 104, 52, 48, 255 };
         case CLOTH_BLUE:      return Color{ 62, 96, 168, 255 };
@@ -1790,9 +1825,28 @@ static Color artisticPalette(uint8_t id) {
         case CLAY:            return Color{ 176, 102, 70, 255 };
         case FLOWER_PURPLE:   return Color{ 150, 92, 210, 255 };
         case FLOWER_PINK:     return Color{ 238, 132, 182, 255 };
-        case WATER_DEEP:      return Color{ 26, 78, 138, 255 };
+        case WATER_DEEP:      return Color{ 18, 66, 118, 255 };
         case WATER_FOAM:      return Color{ 226, 244, 248, 255 };
-        case SAND:            return Color{ 198, 176, 128, 255 };
+        case SAND:            return Color{ 210, 182, 130, 255 };
+        case WOOD_LIGHT:      return Color{ 168, 118, 68, 255 };
+        case WOOD_WEATHERED:  return Color{ 118, 96, 74, 255 };
+        case ROPE:            return Color{ 196, 164, 104, 255 };
+        case IRON:            return Color{ 92, 98, 110, 255 };
+        case BRASS:           return Color{ 196, 148, 64, 255 };
+        case STONE_LIGHT:     return Color{ 176, 164, 146, 255 };
+        case STONE_WORN:      return Color{ 116, 108, 100, 255 };
+        case MORTAR:          return Color{ 196, 184, 164, 255 };
+        case TILE_LIGHT:      return Color{ 204, 92, 62, 255 };
+        case TILE_DARK:       return Color{ 128, 48, 42, 255 };
+        case PLASTER_WORN:    return Color{ 214, 182, 138, 255 };
+        case FABRIC_GREEN:    return Color{ 62, 128, 92, 255 };
+        case FABRIC_PURPLE:   return Color{ 118, 72, 150, 255 };
+        case LEATHER:         return Color{ 116, 72, 46, 255 };
+        case EMBER:           return Color{ 255, 138, 48, 255 };
+        case ASH:             return Color{ 168, 162, 154, 255 };
+        case ORE:             return Color{ 104, 96, 92, 255 };
+        case BARK:            return Color{ 92, 62, 40, 255 };
+        case LEAF_FRUIT:      return Color{ 222, 84, 64, 255 };
         default: return WHITE;
     }
 }
@@ -1804,32 +1858,70 @@ static Color terrainArtColor(int x, int y, int z, uint8_t id) {
     size_t idx = mapIdx(x, z);
     int topY = heightMap[idx];
     uint8_t topId = (topY > 0) ? gridData[gridIdx(x, topY, z)] : AIR;
+    uint8_t biome = biomeMap[idx];
     float h1 = valueNoise(x * 0.085f, z * 0.085f, gWorldSeed + 8201u);
     float h2 = valueNoise(x * 0.030f, z * 0.030f, gWorldSeed + 8203u);
+    float patch = valueNoise(x * 0.016f, z * 0.016f, gWorldSeed + 8211u);
     switch (id) {
-        case PLAIN: return (h1 > 0.78f) ? artisticPalette(PATH_STONE) : artisticPalette(PATH_DIRT);
-        case SLOPE:
-            if (h2 < 0.34f) return artisticPalette(GRASS_DARK);
-            if (h1 > 0.80f) return artisticPalette(MOSS);
+        case PLAIN: {
+            // Sentiero chiaro e consumato al centro, lastre di pietra a
+            // chiazze grandi, bordi piu' scuri: si legge come percorso dungeon,
+            // non come una striscia marrone piatta.
+            float pd = pathDistance[idx];
+            if (patch > 0.62f && h1 > 0.38f) return artisticPalette(PATH_STONE);
+            if (pd < 7.0f && h2 > 0.42f) return Color{ 166, 128, 86, 255 };
+            if (pd > 19.0f) return Color{ 126, 92, 58, 255 };
+            return artisticPalette(PATH_DIRT);
+        }
+        case SLOPE: {
+            // Verde a grandi chiazze per bioma: prato caldo, foresta profonda,
+            // cristallo desaturato, portale con velo viola. Niente verde piatto.
+            if (biome == BIOME_FOREST) {
+                if (patch < 0.42f) return Color{ 34, 92, 48, 255 };
+                if (h1 > 0.82f) return artisticPalette(MOSS);
+                return Color{ 48, 112, 52, 255 };
+            }
+            if (biome == BIOME_CRYSTAL) {
+                if (patch < 0.45f) return Color{ 58, 104, 70, 255 };
+                if (h1 > 0.84f) return Color{ 92, 122, 84, 255 };
+                return Color{ 66, 118, 66, 255 };
+            }
+            if (biome == BIOME_PORTAL) {
+                if (patch < 0.45f) return Color{ 52, 100, 62, 255 };
+                if (h1 > 0.86f) return Color{ 104, 104, 92, 255 };
+                return Color{ 62, 118, 58, 255 };
+            }
+            if (patch < 0.36f) return artisticPalette(GRASS_DARK);
+            if (patch > 0.72f) return Color{ 84, 146, 56, 255 };
+            if (h1 > 0.86f) return artisticPalette(MOSS);
             return artisticPalette(GRASS);
-        case PEAK: return (h2 > 0.48f) ? artisticPalette(CLIFF) : artisticPalette(ROCK);
+        }
+        case PEAK: {
+            // Montagna calda stratificata, muschio solo in basso
+            int band = ((y / 5) & 1);
+            if (y < WORLD_Y_OFFSET + 14 && h1 > 0.72f) return artisticPalette(MOSS);
+            if (band) return artisticPalette(CLIFF);
+            return (h2 > 0.45f) ? artisticPalette(ROCK) : Color{ 116, 96, 84, 255 };
+        }
         case WALL: {
             int depth = (topY > 0) ? (topY - y) : 99;
+            int band = ((y / 4) & 1);
             if (topId == SLOPE) {
                 if (depth <= 1) return artisticPalette(GRASS_DARK);
-                if (depth <= 3) return artisticPalette(PATH_DIRT);
-                return (h1 < 0.5f) ? artisticPalette(ROCK_DARK) : artisticPalette(ROCK);
+                if (depth <= 3) return Color{ 112, 78, 48, 255 }; // terra esposta
+                // Cliff stratificata viola-marrone/grigia, come i bordi diorama
+                if (band) return Color{ 104, 82, 76, 255 };
+                return (h1 < 0.5f) ? artisticPalette(ROCK_DARK) : Color{ 122, 104, 92, 255 };
             }
             if (topId == PLAIN) {
                 if (depth <= 3) return artisticPalette(PATH_DIRT);
-                return (h1 < 0.5f) ? artisticPalette(PATH_STONE) : artisticPalette(ROCK);
+                return band ? artisticPalette(ROCK) : artisticPalette(PATH_STONE);
             }
-            if (topId == PEAK) return (h1 < 0.5f) ? artisticPalette(CLIFF) : artisticPalette(ROCK);
-            return (h1 < 0.5f) ? artisticPalette(ROCK_DARK) : artisticPalette(ROCK);
+            if (topId == PEAK) return band ? artisticPalette(CLIFF) : artisticPalette(ROCK);
+            return band ? Color{ 96, 78, 76, 255 } : artisticPalette(ROCK_DARK);
         }
-        // I picchi decorativi nel void restano gialli/arancioni
-        case VOID_PEAK: return Color{ 190, 164, 96, 255 };
-        case VOID_ROCK: return Color{ 142, 104, 74, 255 };
+        case VOID_PEAK: return Color{ 196, 158, 96, 255 };
+        case VOID_ROCK: return Color{ 132, 92, 78, 255 };
         default: return artisticPalette(id);
     }
 }
@@ -1861,6 +1953,7 @@ struct DecoStats {
     int ruins = 0, portals = 0, altars = 0, huts = 0, mines = 0;
     int waterPools = 0, waterfalls = 0, landmarks = 0;
     int bridges = 0, vegClusters = 0, ruinClusters = 0;
+    int smallProps18 = 0; // istanze prop piccoli contestuali a micro-voxel 1/8
     int voxels = 0; // voxel decorativi statici piazzati
 };
 static DecoStats decoStats;
@@ -1876,6 +1969,42 @@ static std::vector<ClusterSpot> gVegClusters;
 static std::vector<ClusterSpot> gRuinClusters;
 static std::vector<Vector2> gBridgeSpots;
 static std::vector<Vector2> gLakeSpots;
+// Centri prop complesse per viste close-up autotest (demo prima/dopo)
+static Vector2 gHutSpot{0,0}, gStallSpot{0,0}, gWellSpot{0,0}, gTentSpot{0,0};
+static Vector2 gOvenSpot{0,0}, gStatueSpot{0,0}, gArchSpot{0,0}, gAltarSpot{0,0};
+static Vector2 gMineSpot{0,0};
+static bool gHutSpotOk=false, gStallSpotOk=false, gWellSpotOk=false, gTentSpotOk=false;
+static bool gOvenSpotOk=false, gStatueSpotOk=false, gArchSpotOk=false, gAltarSpotOk=false;
+static bool gMineSpotOk=false;
+static Vector2 gGardenSpot{0,0}, gDetailVillageSpot{0,0};
+static bool gGardenSpotOk=false, gDetailVillageSpotOk=false;
+
+// Ancore contestuali per prop piccoli 1/8: registrate quando un landmark
+// viene piazzato, usate dopo scatter per dettagli coerenti col luogo.
+enum DetailAnchorKind : uint8_t {
+    ANCHOR_HUT=0, ANCHOR_STALL=1, ANCHOR_GARDEN=2, ANCHOR_WELL=3,
+    ANCHOR_TENT=4, ANCHOR_OVEN=5, ANCHOR_SMALLPROPS=6, ANCHOR_GATE=7,
+    ANCHOR_STATUE=8, ANCHOR_ARCH=9, ANCHOR_PORTAL=10, ANCHOR_ALTAR=11,
+    ANCHOR_RUINS=12, ANCHOR_MINE=13, ANCHOR_LAKE=14
+};
+struct DetailAnchor { uint8_t kind; float x, z; int baseY; };
+static std::vector<DetailAnchor> gDetailAnchors;
+// Ingressi dungeon istanziati: la superficie resta intatta, l'interno vive
+// in un environment separato generato deterministicamente dal seed mondo.
+struct DungeonEntrance { float x, z; int baseY; int kind; };
+// kind: 0 rovine sotterranee, 1 isola forestale, 2 montano, 3 castello celeste
+static const char* dungeonKindName(int kind) {
+    switch (kind) {
+        case 1: return "Isola forestale";
+        case 2: return "Dungeon montano";
+        case 3: return "Castello nel void";
+        default: return "Dungeon sotterraneo";
+    }
+}
+static std::vector<DungeonEntrance> gDungeonEntrances;
+static void addDetailAnchor(uint8_t kind, float x, float z, int baseY) {
+    gDetailAnchors.push_back(DetailAnchor{kind, x, z, baseY});
+}
 
 // Registra una luce finta nella lista
 static void addLight(Vector3 pos, Color color, float radius, float intensity, uint8_t kind, float phase, float speed) {
@@ -1902,6 +2031,42 @@ static bool decoSet(int x, int y, int z, uint8_t id) {
     gridData[idx] = id;
     decoStats.voxels++;
     return true;
+}
+
+// Ridipinge un voxel decorativo gia' piazzato (dettagli di superficie:
+// giunti, venature, usura) senza mai toccare il terreno di generazione.
+static bool decoPaint(int x, int y, int z, uint8_t id) {
+    if (!inWorld(x, y, z) || y <= 0 || y >= WORLD_Y - 1) return false;
+    if (y <= heightMap[mapIdx(x, z)]) return false; // terreno: intatto
+    size_t idx = gridIdx(x, y, z);
+    if (gridData[idx] == AIR || gridData[idx] == WATER || gridData[idx] == WATER_DEEP) return false;
+    gridData[idx] = id;
+    return true;
+}
+// Parallelepipedo voxel pieno (travi, pannelli, basamenti)
+static void decoBox(int x0, int y0, int z0, int x1, int y1, int z1, uint8_t id) {
+    for (int y = std::min(y0,y1); y <= std::max(y0,y1); y++)
+        for (int z = std::min(z0,z1); z <= std::max(z0,z1); z++)
+            for (int x = std::min(x0,x1); x <= std::max(x0,x1); x++) decoSet(x, y, z, id);
+}
+// Linea voxel a gradini: controventi, corde, catene, manovelle, rami
+static void decoLine(int x0, int y0, int z0, int x1, int y1, int z1, uint8_t id) {
+    int steps = std::max({abs(x1-x0), abs(y1-y0), abs(z1-z0), 1});
+    for (int i = 0; i <= steps; i++) {
+        float t = (float)i / (float)steps;
+        decoSet((int)roundf(x0 + (x1-x0)*t), (int)roundf(y0 + (y1-y0)*t),
+                (int)roundf(z0 + (z1-z0)*t), id);
+    }
+}
+// Corda/catena con freccia (sag) tra due punti: parapetti e lanterne appese
+static void decoSagLine(int x0, int y0, int z0, int x1, int y1, int z1, float sag, uint8_t id) {
+    int steps = std::max({abs(x1-x0), abs(y1-y0), abs(z1-z0), 1});
+    for (int i = 0; i <= steps; i++) {
+        float t = (float)i / (float)steps;
+        float drop = sag * 4.0f * t * (1.0f - t);
+        decoSet((int)roundf(x0 + (x1-x0)*t), (int)roundf(y0 + (y1-y0)*t - drop),
+                (int)roundf(z0 + (z1-z0)*t), id);
+    }
 }
 
 // Segna una cella come occupata da una decorazione (blocks = blocca il passaggio)
@@ -1995,9 +2160,9 @@ static void placeOakTree(int x, int z, int topY, int height, bool pink, bool big
     // Tronco: 1x1 (o 2x2 per gli alberi grandi) con leggera deriva
     for (int i = 0; i < height; i++) {
         int tx = x + (int)floorf(ox + 0.5f), tz = z + (int)floorf(oz + 0.5f), ty = topY + 1 + i;
-        uint8_t wb = (i < 2 || (i % 5 == 0)) ? WOOD_DARK : WOOD;
+        uint8_t wb = (i < 2) ? BARK : ((i % 5 == 0) ? WOOD_DARK : ((i % 3 == 0) ? WOOD_WEATHERED : WOOD));
         decoSet(tx, ty, tz, wb);
-        if (big && i < height - 2) { decoSet(tx + 1, ty, tz, wb); decoSet(tx, ty, tz + 1, wb); decoSet(tx + 1, ty, tz + 1, wb); }
+        if (i < height - 3) { decoSet(tx + 1, ty, tz, wb); decoSet(tx, ty, tz + 1, wb); decoSet(tx + 1, ty, tz + 1, wb); } // tronco tozzo 2x2
         ox += driftX; oz += driftZ;
     }
     int ttx = x + (int)floorf(ox + 0.5f), ttz = z + (int)floorf(oz + 0.5f), tty = topY + height;
@@ -2013,14 +2178,33 @@ static void placeOakTree(int x, int z, int topY, int height, bool pink, bool big
             bz = ttz + (int)roundf(sinf(ang) * (float)s);
             decoSet(bx, by + s / 2, bz, WOOD);
         }
-        float br = rng.range(2.6f, 3.8f) * (big ? 1.4f : 1.0f);
+        float br = rng.range(3.2f, 4.4f) * (big ? 1.3f : 1.0f);
         placeLeafBlob(bx, by + blen / 2 + 2, bz, br, seed + (uint32_t)b * 17u, pink, canopyBase, canopyTopY);
     }
     // Chioma principale: blob centrale + blob secondario in cima
-    float mainR = rng.range(4.2f, 5.6f) * (big ? 1.45f : 1.0f);
+    float mainR = rng.range(5.0f, 6.4f) * (big ? 1.35f : 1.0f);
     placeLeafBlob(ttx, tty + 1, ttz, mainR, seed + 101u, pink, canopyBase, canopyTopY);
     placeLeafBlob(ttx + (int)rng.range(-2.0f, 2.99f), tty + 3, ttz + (int)rng.range(-2.0f, 2.99f), mainR * 0.72f, seed + 103u, pink, canopyBase, canopyTopY);
     decoSet(ttx, tty + 1, ttz, WOOD_DARK);
+    // Radici affioranti e corteccia a strisce sul tronco tozzo
+    for (int k = 0; k < 4; k++) {
+        float a = (float)k * 1.571f + rng.range(-0.3f, 0.3f);
+        decoLine(x, topY + 2, z, x + (int)roundf(cosf(a) * 3.0f), topY + 1,
+                 z + (int)roundf(sinf(a) * 3.0f), BARK);
+    }
+    for (int i = 2; i < height - 2; i += 2) decoPaint(x, topY + 1 + i, z, BARK);
+    if (big) {
+        // Frutti/lanterne appese alla chioma dell'albero landmark
+        for (int k = 0; k < 5; k++) {
+            float a = (float)k * 1.257f;
+            int fx = ttx + (int)roundf(cosf(a) * mainR * 0.75f);
+            int fz = ttz + (int)roundf(sinf(a) * mainR * 0.75f);
+            decoSet(fx, tty - 1, fz, (k == 0) ? LANTERN : LEAF_FRUIT);
+            if (k == 0) addLight(Vector3{(fx + .5f) * CUBE_SIZE, (float)(tty - 1) * CUBE_SIZE, (fz + .5f) * CUBE_SIZE},
+                                 Color{255,196,108,255}, 2.6f, .8f, LIGHT_LANTERN, 1.7f, 2.f);
+        }
+        placeVineStrand(ttx + 3, tty, ttz - 2, 5);
+    }
     // Occupazione: solo il tronco blocca (la chioma puo' sporgere)
     occMark(x, z, true);
     if (big) circleOcc(x, z, 1, true);
@@ -2030,13 +2214,13 @@ static void placeOakTree(int x, int z, int topY, int height, bool pink, bool big
 
 // Pino voxel: tronco visibile e livelli conici di foglie sempre piu' stretti
 static void placePineTree(int x, int z, int topY, int height, uint32_t seed) {
-    for (int i = 0; i < height; i++) decoSet(x, topY + 1 + i, z, (i % 6 == 5) ? WOOD_DARK : WOOD);
+    for (int i = 0; i < height; i++) { uint8_t wb=(i % 6 == 5) ? WOOD_DARK : WOOD; decoSet(x, topY + 1 + i, z, wb); if (i < height - 4) { decoSet(x+1, topY+1+i, z, wb); decoSet(x, topY+1+i, z+1, wb); } }
     int top = topY + height;
     int layers = std::max(6, height / 2);
     for (int l = 0; l < layers; l++) {
         int ly = top - layers + l + 2;
         float tt = (float)l / (float)(layers - 1);
-        float r = (1.0f - tt) * 4.6f + 1.0f;
+        float r = (1.0f - tt) * 5.6f + 1.2f;
         int ri = (int)ceilf(r);
         for (int dz = -ri; dz <= ri; dz++) for (int dx = -ri; dx <= ri; dx++) {
             float wob = (hash3D(x + dx, ly, z + dz, seed + 31u) - 0.5f) * 0.9f;
@@ -2046,6 +2230,23 @@ static void placePineTree(int x, int z, int topY, int height, uint32_t seed) {
         }
     }
     decoSet(x, top + 2, z, LEAVES_LIGHT);
+    // Bordi livelli cadenti, pigne e radici: silhouette pino piu' credibile
+    for (int l = 0; l < layers; l += 2) {
+        int ly = top - layers + l + 2;
+        float tt = (float)l / (float)(layers - 1);
+        float r = (1.0f - tt) * 5.6f + 1.2f;
+        for (int k = 0; k < 6; k++) {
+            float a = (float)k * 1.047f + (float)l * 0.4f;
+            int ex = x + (int)roundf(cosf(a) * r), ez = z + (int)roundf(sinf(a) * r);
+            decoSet(ex, ly - 1, ez, LEAVES_DARK);
+            if ((k + l) % 3 == 0) decoSet(ex, ly - 2, ez, LEATHER); // pigna
+        }
+    }
+    for (int k = 0; k < 4; k++) {
+        float a = (float)k * 1.571f + 0.4f;
+        decoLine(x, topY + 2, z, x + (int)roundf(cosf(a) * 3.0f), topY + 1,
+                 z + (int)roundf(sinf(a) * 3.0f), BARK);
+    }
     occMark(x, z, true);
     treeSpots.push_back(TreeSpot{ Vector2{ (float)x, (float)z }, topY, 1 });
     decoStats.trees++; decoStats.pines++;
@@ -2054,8 +2255,8 @@ static void placePineTree(int x, int z, int topY, int height, uint32_t seed) {
 // Cespuglio voxel irregolare, con eventuali fiorellini/bacche in cima
 static void placeBush(int x, int z, int topY, uint32_t seed, bool withFlowers) {
     Rng rng = { seed ^ 0x51b0b5u };
-    int radius = 2 + (int)(rng.f() * 2.0f);  // 2..3
-    int height = 3 + (int)(rng.f() * 3.0f);  // 3..5
+    int radius = 3 + (int)(rng.f() * 2.0f);  // 3..4 chunky
+    int height = 4 + (int)(rng.f() * 3.0f);  // 4..6
     for (int dy = 0; dy < height; dy++) {
         float r = (float)radius * (1.0f - 0.18f * (float)dy);
         int ri = (int)ceilf(r);
@@ -2125,6 +2326,8 @@ static bool placeCropPatch(int x0, int z0, int w, int d, uint32_t seed) {
         occMark(tx, tz, false);
         decoStats.crops++;
     }
+    gGardenSpot = Vector2{(float)x0 + w * 0.5f, (float)z0 + d * 0.5f}; gGardenSpotOk = true;
+    addDetailAnchor(ANCHOR_GARDEN, gGardenSpot.x, gGardenSpot.y, heightMap[mapIdx(x0 + w/2, z0 + d/2)]);
     return true;
 }
 
@@ -2210,7 +2413,7 @@ static void placeCrystalCluster(int x, int z, uint32_t seed, bool purple, float 
     }
     if (withLight && bestH > 0) {
         Vector3 lp = { (bestX + 0.5f) * CUBE_SIZE, (float)(bestTop + bestH) * CUBE_SIZE, (bestZ + 0.5f) * CUBE_SIZE };
-        addLight(lp, purple ? Color{ 150, 90, 255, 255 } : Color{ 80, 230, 235, 255 }, 3.4f, 0.9f,
+        addLight(lp, purple ? Color{ 150, 90, 255, 255 } : Color{ 80, 230, 235, 255 }, 5.4f, 1.0f,
                  purple ? LIGHT_CRYSTAL_PURPLE : LIGHT_CRYSTAL_CYAN, rng.range(0.0f, 6.28f), 1.2f);
         staticEmitters.push_back(StaticEmitter{ lp, PART_SPARK, 1.0f });
     }
@@ -2246,8 +2449,16 @@ static void placeCrate(int x, int topY, int z) {
     if (!supportFootprint3x3(x, topY, z)) return;
     for (int dy = 0; dy < 3; dy++) for (int dz = 0; dz < 3; dz++) for (int dx = 0; dx < 3; dx++) {
         bool edge = (dx == 0 || dx == 2 || dz == 0 || dz == 2 || dy == 0 || dy == 2);
-        decoSet(x + dx, topY + 1 + dy, z + dz, edge ? WOOD_DARK : WOOD);
+        uint8_t m = edge ? WOOD_DARK : ((dy == 1) ? WOOD_LIGHT : WOOD);
+        if (dy == 2 && dx == 1 && dz == 1) m = WOOD_WEATHERED; // coperchio consumato
+        decoSet(x + dx, topY + 1 + dy, z + dz, m);
     }
+    // diagonale frontale, angolari metallici e chiodi (brass)
+    decoPaint(x, topY + 1, z, WOOD_WEATHERED); decoPaint(x + 1, topY + 2, z, WOOD_WEATHERED);
+    decoPaint(x + 2, topY + 3, z, WOOD_WEATHERED);
+    decoPaint(x, topY + 3, z, IRON); decoPaint(x + 2, topY + 3, z, IRON);
+    decoPaint(x, topY + 1, z + 2, IRON); decoPaint(x + 2, topY + 1, z + 2, IRON);
+    decoPaint(x + 1, topY + 3, z, BRASS);
     circleOcc(x + 1, z + 1, 2, true);
     decoStats.crates++;
 }
@@ -2257,10 +2468,14 @@ static void placeBarrel(int x, int topY, int z) {
     if (!supportFootprint3x3(x, topY, z)) return;
     for (int dy = 0; dy <= 4; dy++) for (int dz = 0; dz <= 2; dz++) for (int dx = 0; dx <= 2; dx++) {
         if ((dy == 0 || dy == 4) && (dx == 0 || dx == 2) && (dz == 0 || dz == 2)) continue;
-        uint8_t b = (dy == 1 || dy == 3) ? METAL_DARK : WOOD;
-        if (dy == 4 && dx == 1 && dz == 1) b = WOOD_DARK;
+        // doghe verticali alternate, fasce ferro con rivetti, coperchio a assi
+        uint8_t b = (dy == 1 || dy == 3) ? IRON : (((dx + dz) & 1) ? WOOD : WOOD_LIGHT);
+        if (dy == 0) b = WOOD_WEATHERED;
+        if (dy == 4) b = (dx == 1) ? WOOD_DARK : WOOD_LIGHT;
         decoSet(x + dx, topY + 1 + dy, z + dz, b);
     }
+    decoPaint(x + 1, topY + 2, z, BRASS); decoPaint(x + 1, topY + 4, z, BRASS);
+    decoPaint(x, topY + 2, z + 1, BRASS); decoPaint(x + 2, topY + 4, z + 1, BRASS);
     circleOcc(x + 1, z + 1, 2, true);
 }
 
@@ -2342,9 +2557,42 @@ static void placeMarketStall(int x0, int z0, int baseY, uint32_t seed) {
         decoSet(x0 + dx, baseY + 10, z0 + dz, fab);
         if (dz == -1 || dz == 6 || dx == -1 || dx == 9) decoSet(x0 + dx, baseY + 9, z0 + dz, fab);
     }
+    // Dettagli realismo: assi banco alternate, pannello frontale con diagonali,
+    // controventi pali, bordo tettoia smerlato, merci a mucchi, cartello, sacchi.
+    for (int dx = 0; dx < 9; dx++) {
+        decoPaint(x0 + dx, baseY + 3, z0, (dx & 1) ? WOOD_LIGHT : WOOD);
+        decoPaint(x0 + dx, baseY + 3, z0 + 1, (dx & 1) ? WOOD : WOOD_WEATHERED);
+        if (dx % 3 == 0) decoPaint(x0 + dx, baseY + 2, z0, WOOD_DARK);
+    }
+    decoLine(x0, baseY + 1, z0 - 1, x0 + 4, baseY + 3, z0 - 1, WOOD_DARK);
+    decoLine(x0 + 8, baseY + 1, z0 - 1, x0 + 4, baseY + 3, z0 - 1, WOOD_DARK);
+    for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) {
+        int px = x0 + postX[a], pz = z0 + postZ[b];
+        decoPaint(px, baseY + 8, pz, IRON);                    // staffa metallica
+        decoSet(px, baseY + 11, pz, BRASS);                    // puntale
+        int ix = (a == 0) ? 1 : -1, iz = (b == 0) ? 1 : -1;
+        decoLine(px, baseY + 6, pz, px + ix * 2, baseY + 9, pz, WOOD_DARK); // controvento
+        decoLine(px, baseY + 6, pz, px, baseY + 9, pz + iz * 2, WOOD_DARK);
+    }
+    for (int dx = -1; dx <= 9; dx++) if ((dx & 1) == 0) decoSet(x0 + dx, baseY + 8, z0 - 1, FABRIC_RED); // smerlo
+    for (int dx = 1; dx < 8; dx += 2) { // mucchi merci: base larga + cima
+        uint8_t item = (dx % 4 == 1) ? PRODUCE_RED : PRODUCE_YELLOW;
+        decoSet(x0 + dx - 1, baseY + 4, z0 + 1, item);
+        decoSet(x0 + dx, baseY + 5, z0, item);
+        decoSet(x0 + dx, baseY + 4, z0 + 1, LEAVES_LIGHT);
+    }
+    // cartello appeso + catene lanterne
+    decoBox(x0 + 3, baseY + 7, z0 - 1, x0 + 5, baseY + 8, z0 - 1, WOOD_LIGHT);
+    decoPaint(x0 + 4, baseY + 7, z0 - 1, FABRIC_RED);
+    decoLine(x0, baseY + 9, z0, x0, baseY + 8, z0, IRON);
+    decoSet(x0, baseY + 7, z0, LANTERN); decoSet(x0 + 8, baseY + 7, z0, LANTERN);
+    decoBox(x0 + 7, baseY + 1, z0 + 3, x0 + 8, baseY + 2, z0 + 4, FABRIC_WHITE); // sacco
+    decoPaint(x0 + 7, baseY + 3, z0 + 3, ROPE);
     // casse e barili sotto il banco
     placeCrate(x0 + 1, baseY, z0 + 3);
     placeBarrel(x0 + 5, baseY, z0 + 3);
+    gStallSpot = Vector2{(float)x0 + 4.0f, (float)z0 + 2.0f}; gStallSpotOk = true;
+    addDetailAnchor(ANCHOR_STALL, gStallSpot.x, gStallSpot.y, baseY);
     // lanterne calde ai pali davanti
     addLight(Vector3{ (x0 + 0.5f) * CUBE_SIZE, (float)(baseY + 8) * CUBE_SIZE, (z0 + 0.5f) * CUBE_SIZE }, Color{ 255, 196, 108, 255 }, 3.4f, 0.9f, LIGHT_LANTERN, 1.1f, 9.0f);
     addLight(Vector3{ (x0 + 8.5f) * CUBE_SIZE, (float)(baseY + 8) * CUBE_SIZE, (z0 + 0.5f) * CUBE_SIZE }, Color{ 255, 196, 108, 255 }, 3.4f, 0.9f, LIGHT_LANTERN, 3.7f, 9.0f);
@@ -2373,11 +2621,23 @@ static void placeHut(int x0, int z0, int baseY, uint32_t seed) {
         for (int y = 1; y <= wallH; y++) {
             if (dz == 0 && dx >= doorA && dx <= doorB && y <= 5) continue;
             bool window = false;
-            if (dz == 0 && (dx == 2 || dx == 3 || dx == 9 || dx == 10) && (y == 4 || y == 5)) window = true;
-            if (dz == D - 1 && (dx == 4 || dx == 5 || dx == 7 || dx == 8) && (y == 4 || y == 5)) window = true;
-            if ((dx == 0 || dx == W - 1) && (dz == 4 || dz == 5 || dz == 6) && (y == 4 || y == 5)) window = true;
-            if (window) { decoSet(x0 + dx, baseY + y, z0 + dz, (y == 5) ? GLASS : WINDOW_GLOW); continue; }
-            uint8_t mat = corner ? WOOD_DARK : ((y == 1) ? STONE_BRICK : (((dx + dz + y) % 5 == 0) ? WOOD : PLASTER));
+            if (dz == 0 && (dx == 2 || dx == 3 || dx == 9 || dx == 10) && (y >= 3 && y <= 7)) window = true;
+            if (dz == D - 1 && (dx == 4 || dx == 5 || dx == 7 || dx == 8) && (y >= 3 && y <= 7)) window = true;
+            if ((dx == 0 || dx == W - 1) && (dz == 4 || dz == 5 || dz == 6) && (y >= 3 && y <= 7)) window = true;
+            if (window) {
+                // Vetro ambra a gradiente: nucleo crema in basso, ambra
+                // pieno al centro, bordo piu' scuro sotto la gronda.
+                uint8_t pane = (y <= 4) ? WINDOW_CORE : ((y <= 6) ? WINDOW_AMBER : WINDOW_GLOW);
+                if ((dx + dz) % 2 == 0 && y == 5) pane = WINDOW_CORE;
+                decoSet(x0 + dx, baseY + y, z0 + dz, pane); continue;
+            }
+            // Intelaiatura a vista: montanti ogni 4 celle + traversa mediana,
+            // intonaco con macchie rade (niente puntini casuali)
+            bool timber = corner || (y == 5) || (dz == 0 && dx % 4 == 0) || (dz == D - 1 && dx % 4 == 0)
+                       || (dx == 0 && dz % 4 == 0) || (dx == W - 1 && dz % 4 == 0);
+            uint8_t mat = timber ? WOOD_DARK
+                        : ((y == 1) ? STONE_BRICK
+                        : ((hash3D(x0 + dx, baseY + y, z0 + dz, seed + 57u) < 0.14f) ? PLASTER_WORN : PLASTER));
             decoSet(x0 + dx, baseY + y, z0 + dz, mat);
         }
     }
@@ -2398,11 +2658,124 @@ static void placeHut(int x0, int z0, int baseY, uint32_t seed) {
         uint8_t cm = (y == roofY + 8) ? ROCK_DARK : ((hash3D(chX + dx, y, chZ + dz, seed + 3u) < 0.5f) ? ROCK : CLIFF);
         decoSet(chX + dx, y, chZ + dz, cm);
     }
-    Vector3 smokePos = { (chX + 1.0f) * CUBE_SIZE, (float)(roofY + 9) * CUBE_SIZE, (chZ + 1.0f) * CUBE_SIZE };
+    // Dettagli realismo casa: travi a vista, controventi, porta a assi con
+    // cerniere/maniglia, telai finestre con fioriere, gronda, colmo, camino
+    // con cappello, legnaia, lanterna porta, rampicante, intonaco consumato.
+    for (int dx = 0; dx < W; dx++) {
+        decoPaint(x0 + dx, baseY + wallH, z0, WOOD_DARK);
+        decoPaint(x0 + dx, baseY + wallH, z0 + D - 1, WOOD_DARK);
+        decoPaint(x0 + dx, baseY + 2, z0, (dx % 3 == 0) ? WOOD_DARK : PLASTER_WORN);
+        if (hash3D(x0 + dx, baseY + 3, z0, seed + 51u) < 0.30f) decoPaint(x0 + dx, baseY + 3, z0, PLASTER_WORN);
+        if (hash3D(x0 + dx, baseY + 7, z0, seed + 53u) < 0.22f) decoPaint(x0 + dx, baseY + 7, z0, PLASTER_WORN);
+    }
+    for (int dz = 0; dz < D; dz++) {
+        decoPaint(x0, baseY + wallH, z0 + dz, WOOD_DARK);
+        decoPaint(x0 + W - 1, baseY + wallH, z0 + dz, WOOD_DARK);
+    }
+    // controventi diagonali angoli frontali
+    decoLine(x0 + 1, baseY + 6, z0 - 1, x0 + 3, baseY + 9, z0 - 1, WOOD_DARK);
+    decoLine(x0 + W - 2, baseY + 6, z0 - 1, x0 + W - 4, baseY + 9, z0 - 1, WOOD_DARK);
+    // porta a assi verticali con fasce ferro, maniglia ottone, gradino pietra
+    for (int dx = doorA; dx <= doorB; dx++) for (int y = 1; y <= 5; y++)
+        decoSet(x0 + dx, baseY + y, z0, (dx == doorA + 1) ? WOOD_LIGHT : WOOD);
+    for (int dx = doorA; dx <= doorB; dx++) {
+        decoPaint(x0 + dx, baseY + 2, z0, IRON);
+        decoPaint(x0 + dx, baseY + 5, z0, IRON);
+    }
+    decoPaint(x0 + doorB, baseY + 3, z0, BRASS);
+    decoBox(x0 + doorA - 1, baseY, z0 - 2, x0 + doorB + 1, baseY, z0 - 1, STONE_LIGHT);
+    decoPaint(x0 + doorA, baseY, z0 - 1, STONE_WORN);
+    // telai finestre: croce legno, davanzale, fioriera con fiori
+    const int winX[4] = {2, 3, 9, 10};
+    for (int i = 0; i < 4; i += 2) {
+        int wx = x0 + winX[i];
+        decoBox(wx - 1, baseY + 3, z0 - 1, wx + 2, baseY + 3, z0 - 1, WOOD_DARK); // davanzale
+        decoSet(wx, baseY + 4, z0 - 1, LEAVES); decoSet(wx + 1, baseY + 4, z0 - 1, FLOWER_RED);
+        decoPaint(wx, baseY + 6, z0, WOOD_DARK); decoPaint(wx + 1, baseY + 6, z0, WOOD_DARK);
+    }
+    // grondaia + colmo tetto + tegole alternate sui bordi
+    for (int dx = -1; dx <= W; dx++) {
+        decoPaint(x0 + dx, roofY, z0 - 1, TILE_DARK);
+        decoPaint(x0 + dx, roofY, z0 + D, TILE_DARK);
+        if ((dx & 1) == 0) decoPaint(x0 + dx, roofY + 1, z0, TILE_LIGHT);
+    }
+    for (int dx = 4; dx <= W - 5; dx++) decoSet(x0 + dx, roofY + 7, z0 + D / 2, TILE_DARK);
+    // camino: cappello pietra, fascia ferro, fuliggine
+    decoBox(chX - 1, roofY + 9, chZ - 1, chX + 2, roofY + 9, chZ + 2, STONE_WORN);
+    decoPaint(chX, roofY + 7, chZ, ASH); decoPaint(chX + 1, roofY + 8, chZ, IRON);
+    // legnaia laterale: tronchi accatastati con teste chiare
+    for (int ly = 1; ly <= 3; ly++) for (int lz = 0; lz < 4; lz++) {
+        decoSet(x0 + W + 1, baseY + ly, z0 + 2 + lz, ((ly + lz) & 1) ? BARK : WOOD);
+        decoPaint(x0 + W + 1, baseY + ly, z0 + 2 + lz, ((ly + lz) & 1) ? WOOD_LIGHT : BARK);
+    }
+    decoBox(x0 + W + 1, baseY + 4, z0 + 1, x0 + W + 1, baseY + 4, z0 + 6, TILE_DARK);
+    // lanterna accanto alla porta + rampicante angolo
+    decoLine(x0 + doorB + 2, baseY + 7, z0 - 1, x0 + doorB + 2, baseY + 6, z0 - 1, IRON);
+    decoSet(x0 + doorB + 2, baseY + 5, z0 - 1, LANTERN);
+    decoSet(x0 + doorB + 2, baseY + 4, z0 - 1, IRON);
+    placeVineStrand(x0, baseY + wallH, z0 - 1, 6);
+    placeVineStrand(x0 + 1, baseY + wallH - 2, z0 - 1, 4);
+    // Reference finestre/stile: vetri incassati in telai scuri sporgenti,
+    // davanzali in pietra, base muraria, cantonali e gronda legno/tegole.
+    // Il telaio esterno crea l'incasso senza cambiare impronta/percorso.
+    auto windowFrameFrontBack = [&](int wx, int wz, int outZ) {
+        for (int y = 2; y <= 8; y++) {
+            decoSet(wx - 1, baseY + y, wz + outZ, WOOD_DARK);
+            decoSet(wx + 2, baseY + y, wz + outZ, WOOD_DARK);
+        }
+        for (int dx = -1; dx <= 2; dx++) {
+            decoSet(wx + dx, baseY + 8, wz + outZ, WOOD_DARK);
+            decoSet(wx + dx, baseY + 2, wz + outZ, STONE_LIGHT);
+        }
+        decoPaint(wx, baseY + 5, wz + outZ, WOOD_DARK);
+        decoPaint(wx + 1, baseY + 5, wz + outZ, WOOD_DARK);
+    };
+    windowFrameFrontBack(x0 + 2, z0, -1);
+    windowFrameFrontBack(x0 + 9, z0, -1);
+    windowFrameFrontBack(x0 + 4, z0 + D - 1, 1);
+    windowFrameFrontBack(x0 + 7, z0 + D - 1, 1);
+    for (int side = 0; side < 2; side++) {
+        int wx = side ? x0 + W - 1 : x0;
+        int outX = side ? 1 : -1;
+        for (int y = 2; y <= 8; y++) {
+            decoSet(wx + outX, baseY + y, z0 + 3, WOOD_DARK);
+            decoSet(wx + outX, baseY + y, z0 + 7, WOOD_DARK);
+        }
+        for (int dz = 3; dz <= 7; dz++) {
+            decoSet(wx + outX, baseY + 8, z0 + dz, WOOD_DARK);
+            decoSet(wx + outX, baseY + 2, z0 + dz, STONE_LIGHT);
+        }
+        decoPaint(wx + outX, baseY + 5, z0 + 5, WOOD_DARK);
+    }
+    for (int dx = 0; dx < W; dx++) {
+        decoPaint(x0 + dx, baseY + 1, z0, STONE_BRICK);
+        decoPaint(x0 + dx, baseY + 1, z0 + D - 1, STONE_BRICK);
+        decoPaint(x0 + dx, baseY + wallH, z0 - 1, WOOD_DARK);
+        decoPaint(x0 + dx, baseY + wallH, z0 + D, WOOD_DARK);
+    }
+    for (int dz = 0; dz < D; dz++) {
+        decoPaint(x0, baseY + 1, z0 + dz, STONE_BRICK);
+        decoPaint(x0 + W - 1, baseY + 1, z0 + dz, STONE_BRICK);
+    }
+    for (int y = 2; y <= wallH; y += 2) {
+        decoPaint(x0, baseY + y, z0, STONE_LIGHT);
+        decoPaint(x0 + W - 1, baseY + y, z0, STONE_LIGHT);
+        decoPaint(x0, baseY + y, z0 + D - 1, STONE_LIGHT);
+        decoPaint(x0 + W - 1, baseY + y, z0 + D - 1, STONE_LIGHT);
+    }
+    // Ciuffi vegetazione sotto gronda, come nelle facciate reference.
+    decoSet(x0 + 1, baseY + 8, z0 - 1, LEAVES);
+    decoSet(x0 + W - 2, baseY + 8, z0 - 1, LEAVES_DARK);
+    decoSet(x0 + 5, baseY + 8, z0 - 1, LEAVES_LIGHT);
+    gHutSpot = Vector2{(float)x0 + W * 0.5f, (float)z0 + D * 0.5f}; gHutSpotOk = true;
+    addDetailAnchor(ANCHOR_HUT, gHutSpot.x, gHutSpot.y, baseY);
+    Vector3 smokePos = { (chX + 1.0f) * CUBE_SIZE, (float)(roofY + 10) * CUBE_SIZE, (chZ + 1.0f) * CUBE_SIZE };
     staticEmitters.push_back(StaticEmitter{ smokePos, PART_SMOKE, 0.5f });
     // luci calde delle finestre (fronte e lato)
-    addLight(Vector3{ (x0 + W * 0.5f) * CUBE_SIZE, (float)(baseY + 4.5f) * CUBE_SIZE, (float)(z0 - 1) * CUBE_SIZE }, Color{ 255, 206, 128, 255 }, 4.0f, 0.75f, LIGHT_WINDOW, 0.7f, 1.3f);
-    addLight(Vector3{ (float)(x0 + W + 1) * CUBE_SIZE, (float)(baseY + 4.5f) * CUBE_SIZE, (z0 + 5.0f) * CUBE_SIZE }, Color{ 255, 206, 128, 255 }, 3.6f, 0.65f, LIGHT_WINDOW, 2.1f, 1.3f);
+    addLight(Vector3{ (x0 + 2.5f) * CUBE_SIZE, (float)(baseY + 5) * CUBE_SIZE, (float)(z0 - 2) * CUBE_SIZE }, Color{ 255, 176, 82, 255 }, 4.6f, 1.05f, LIGHT_WINDOW, 0.7f, 0.0f);
+    addLight(Vector3{ (x0 + 9.5f) * CUBE_SIZE, (float)(baseY + 5) * CUBE_SIZE, (float)(z0 - 2) * CUBE_SIZE }, Color{ 255, 176, 82, 255 }, 4.6f, 1.05f, LIGHT_WINDOW, 2.1f, 0.0f);
+    addLight(Vector3{ (float)(x0 + W + 1) * CUBE_SIZE, (float)(baseY + 5) * CUBE_SIZE, (z0 + 5.0f) * CUBE_SIZE }, Color{ 255, 176, 82, 255 }, 4.2f, 0.95f, LIGHT_WINDOW, 3.0f, 0.0f);
+    addLight(Vector3{ (x0 + W * 0.5f) * CUBE_SIZE, (float)(baseY + 5) * CUBE_SIZE, (float)(z0 + D + 1) * CUBE_SIZE }, Color{ 255, 176, 82, 255 }, 4.2f, 0.9f, LIGHT_WINDOW, 4.0f, 0.0f);
     circleOcc(x0 + W / 2, z0 + D / 2, 10, true);
     decoStats.huts++;
     decoStats.landmarks++;
@@ -2425,8 +2798,35 @@ static void placeWell(int cx, int cz, int baseY, uint32_t seed) {
     for(int dx=-5;dx<=5;dx++) decoSet(cx+dx,baseY+8,cz,WOOD_DARK);
     for(int layer=0;layer<3;layer++) for(int dz=-3+layer;dz<=3-layer;dz++) for(int dx=-6+layer;dx<=6-layer;dx++)
         decoSet(cx+dx,baseY+9+layer,cz+dz,((dx+dz)%4==0)?ROOF_DARK:ROOF_RED);
-    for(int y=4;y<=7;y++) decoSet(cx,baseY+y,cz,METAL_DARK);
+    for(int y=4;y<=7;y++) decoSet(cx,baseY+y,cz,ROPE);
     decoSet(cx,baseY+3,cz,WOOD); decoSet(cx+1,baseY+3,cz,WOOD_DARK); decoSet(cx-1,baseY+3,cz,WOOD_DARK);
+    // Dettagli: bordo pietra chiara consumata, giunti malta, controventi,
+    // tamburo avvolgicorda con manovella, secchio con acqua, abbeveratoio.
+    for(int dz=-4;dz<=4;dz++) for(int dx=-4;dx<=4;dx++){
+        float d=hypotf((float)dx,(float)dz);
+        if(d>2.6f&&d<=4.2f){
+            decoPaint(cx+dx,baseY+3,cz+dz,((dx+dz)%3==0)?STONE_WORN:STONE_LIGHT);
+            if(((dx-dz)%4)==0) decoPaint(cx+dx,baseY+2,cz+dz,MORTAR);
+            if(hash3D(cx+dx,baseY+1,cz+dz,seed+61u)<0.25f) decoPaint(cx+dx,baseY+1,cz+dz,MOSS);
+        }
+        if(d<=2.6f) decoPaint(cx+dx,baseY+2,cz+dz,WATER_DEEP);
+    }
+    for(int sx=-1;sx<=1;sx+=2){
+        decoLine(cx+sx*4,baseY+5,cz,cx+sx*2,baseY+8,cz,WOOD_DARK);
+        decoPaint(cx+sx*4,baseY+8,cz,IRON);
+        decoSet(cx+sx*4,baseY+12,cz,BRASS);
+    }
+    for(int dx=-2;dx<=2;dx++) decoPaint(cx+dx,baseY+8,cz,(dx&1)?ROPE:WOOD_LIGHT); // tamburo
+    decoLine(cx+5,baseY+8,cz,cx+6,baseY+8,cz,IRON);       // manovella
+    decoLine(cx+6,baseY+8,cz,cx+6,baseY+6,cz,IRON);
+    decoSet(cx+6,baseY+5,cz,WOOD_LIGHT);
+    decoPaint(cx,baseY+3,cz,WATER);                        // acqua nel secchio
+    decoPaint(cx-1,baseY+3,cz,IRON); decoPaint(cx+1,baseY+3,cz,IRON);
+    for(int dx=-6;dx<=6;dx++) if((dx&1)==0) decoPaint(cx+dx,baseY+9,cz-3,TILE_LIGHT);
+    decoBox(cx-3,baseY+1,cz+6,cx+3,baseY+1,cz+7,WOOD_DARK); // abbeveratoio
+    decoBox(cx-2,baseY+2,cz+6,cx+2,baseY+2,cz+7,WATER);
+    gWellSpot=Vector2{(float)cx,(float)cz}; gWellSpotOk=true;
+    addDetailAnchor(ANCHOR_WELL, (float)cx, (float)cz, baseY);
     circleOcc(cx,cz,6,true); decoStats.landmarks++;
 }
 static void placeTent(int cx,int cz,int baseY,uint32_t seed){
@@ -2438,12 +2838,36 @@ static void placeTent(int cx,int cz,int baseY,uint32_t seed){
         if(h>0&&(abs(dx)==6||abs(dz)==5||dz==0)){
             for(int y=1;y<=h;y++){
                 if(dz==-5&&abs(dx)<=1&&y<=5) continue;
-                decoSet(tx,baseY+y,tz,((dx+y)%4==0)?FABRIC_WHITE:CLOTH_BLUE);
+                decoSet(tx,baseY+y,tz,(dx%4==0)?FABRIC_GREEN:((hash3D(tx,baseY+y,tz,seed+73u)<0.06f)?FABRIC_WHITE:CLOTH_BLUE));
             }
         }
     }
     for(int dx=-6;dx<=6;dx++) decoSet(cx+dx,baseY+9,cz,WOOD_DARK);
     decoSet(cx+4,baseY+1,cz+3,CLAY); decoSet(cx+4,baseY+2,cz+3,LEAVES_LIGHT);
+    // Dettagli: cuciture/toppe tessuto, pali con puntale, tiranti con picchetti,
+    // lembi ingresso arrotolati, lanterna interna, giaciglio e zaino fuori.
+    for(int dx=-6;dx<=6;dx+=3) for(int y=1;y<=8-abs(0);y++) decoPaint(cx+dx,baseY+y,cz+5,FABRIC_GREEN);
+    for(int i=0;i<6;i++){
+        int px=cx-5+(int)(hash3D(cx+i,baseY,cz,seed+71u)*10.0f);
+        decoPaint(px,baseY+2+(i%3),cz-5,(i%2)?FABRIC_PURPLE:FABRIC_GREEN); // toppe
+    }
+    decoSet(cx-7,baseY+9,cz,BRASS); decoSet(cx+7,baseY+9,cz,BRASS);
+    decoSet(cx,baseY+10,cz,WOOD_DARK); decoSet(cx+1,baseY+10,cz,FABRIC_RED); // bandierina
+    decoSet(cx+2,baseY+10,cz,FABRIC_RED);
+    for(int sx=-1;sx<=1;sx+=2) for(int sz=-1;sz<=1;sz+=2){
+        decoSagLine(cx+sx*6,baseY+7,cz+sz*5,cx+sx*10,baseY+1,cz+sz*8,0.7f,ROPE);
+        decoSet(cx+sx*10,baseY+1,cz+sz*8,WOOD_DARK); decoSet(cx+sx*10,baseY+2,cz+sz*8,IRON);
+    }
+    for(int y=1;y<=5;y++){ decoSet(cx-2,baseY+y,cz-6,CLOTH_BLUE); decoSet(cx+2,baseY+y,cz-6,FABRIC_GREEN); }
+    decoSet(cx,baseY+6,cz-4,LANTERN); decoLine(cx,baseY+8,cz-2,cx,baseY+7,cz-4,IRON);
+    addLight(Vector3{(cx+.5f)*CUBE_SIZE,(baseY+6)*CUBE_SIZE,(cz-4)*CUBE_SIZE},
+             Color{255,196,108,255},2.8f,.8f,LIGHT_LANTERN,2.9f,2.f);
+    decoBox(cx-5,baseY+1,cz-8,cx-3,baseY+2,cz-7,LEATHER);   // zaino
+    decoPaint(cx-4,baseY+3,cz-8,ROPE);
+    decoBox(cx+3,baseY+1,cz-8,cx+6,baseY+1,cz-7,FABRIC_PURPLE); // giaciglio
+    decoPaint(cx+3,baseY+2,cz-8,FABRIC_WHITE);
+    gTentSpot=Vector2{(float)cx,(float)cz}; gTentSpotOk=true;
+    addDetailAnchor(ANCHOR_TENT, (float)cx, (float)cz, baseY);
     circleOcc(cx,cz,7,true); decoStats.landmarks++;
 }
 static void placeOven(int cx,int cz,int baseY,uint32_t seed){
@@ -2457,9 +2881,30 @@ static void placeOven(int cx,int cz,int baseY,uint32_t seed){
             decoSet(tx,baseY+y,tz,((dx+dz+y)%4==0)?CLAY:STONE_BRICK);
         }
     }
-    decoSet(cx,baseY+1,cz-2,LAVA); decoSet(cx,baseY+2,cz-2,LAVA);
-    for(int y=7;y<=10;y++) decoSet(cx+2,baseY+y,cz+2,STONE_BRICK);
-    addLight(Vector3{(cx+.5f)*CUBE_SIZE,(baseY+2)*CUBE_SIZE,(cz-3)*CUBE_SIZE},Color{255,150,70,255},2.6f,.8f,LIGHT_LAVA,1.2f,2.f);
+    decoSet(cx,baseY+1,cz-2,EMBER); decoSet(cx,baseY+2,cz-2,LAVA);
+    for(int y=6;y<=9;y++) decoSet(cx+2,baseY+y,cz+2,(y%2)?STONE_BRICK:STONE_WORN);
+    // Dettagli: arco bocca in mattoni radiali, focolare con tronchi/brace/cenere,
+    // cappa camino, legnaia, pala e piano lavoro con pagnotte.
+    for(int dx=-2;dx<=2;dx++){
+        decoPaint(cx+dx,baseY+4,cz-3,(dx&1)?TILE_LIGHT:CLAY);
+        decoPaint(cx+dx,baseY+5,cz-3,(dx&1)?CLAY:TILE_DARK);
+    }
+    decoPaint(cx-2,baseY+3,cz-3,STONE_LIGHT); decoPaint(cx+2,baseY+3,cz-3,STONE_LIGHT);
+    decoSet(cx-1,baseY+1,cz-3,BARK); decoSet(cx+1,baseY+1,cz-3,BARK);
+    decoPaint(cx,baseY+1,cz-3,ASH);
+    decoBox(cx+1,baseY+10,cz+1,cx+3,baseY+10,cz+3,STONE_WORN);
+    staticEmitters.push_back(StaticEmitter{Vector3{(cx+2.5f)*CUBE_SIZE,(float)(baseY+11)*CUBE_SIZE,(cz+2.5f)*CUBE_SIZE},PART_SMOKE,0.4f});
+    for(int ly=1;ly<=3;ly++) for(int lz=0;lz<3;lz++)
+        decoSet(cx-5,baseY+ly,cz-1+lz,((ly+lz)&1)?BARK:WOOD_LIGHT);
+    decoBox(cx+4,baseY+2,cz-3,cx+7,baseY+2,cz-2,WOOD_LIGHT); // piano
+    decoBox(cx+4,baseY+1,cz-3,cx+4,baseY+1,cz-2,WOOD_DARK);
+    decoBox(cx+7,baseY+1,cz-3,cx+7,baseY+1,cz-2,WOOD_DARK);
+    decoSet(cx+5,baseY+3,cz-3,HAY); decoSet(cx+6,baseY+3,cz-2,HAY); // pagnotte
+    decoLine(cx+4,baseY+1,cz-5,cx+6,baseY+4,cz-4,WOOD_LIGHT); // pala
+    decoSet(cx+7,baseY+5,cz-4,IRON);
+    gOvenSpot=Vector2{(float)cx,(float)cz}; gOvenSpotOk=true;
+    addDetailAnchor(ANCHOR_OVEN, (float)cx, (float)cz, baseY);
+    addLight(Vector3{(cx+.5f)*CUBE_SIZE,(baseY+2)*CUBE_SIZE,(cz-3)*CUBE_SIZE},Color{255,150,70,255},4.8f,1.15f,LIGHT_LAVA,1.2f,0.f);
     circleOcc(cx,cz,5,true); decoStats.landmarks++;
 }
 static void placeStatue(int cx,int cz,int baseY,uint32_t seed){
@@ -2478,6 +2923,27 @@ static void placeStatue(int cx,int cz,int baseY,uint32_t seed){
     decoSet(cx-1,baseY+13,cz-2,CRYSTAL_CYAN); decoSet(cx+1,baseY+13,cz-2,CRYSTAL_CYAN);
     for(int sx=-1;sx<=1;sx+=2){ for(int y=5;y<=10;y++) decoSet(cx+sx*3,baseY+y,cz,STONE_BRICK);
         decoSet(cx+sx*3,baseY+11,cz,LANTERN); }
+    // Dettagli: gradini/targa ottone, pieghe veste, spada e scudo, corona,
+    // crepe/muschio, bracieri laterali con brace.
+    for(int dx=-3;dx<=3;dx++) decoPaint(cx+dx,baseY+1,cz-2,STONE_LIGHT);
+    decoBox(cx-1,baseY+1,cz-3,cx+1,baseY+2,cz-3,BRASS);
+    for(int y=2;y<=11;y++){ decoPaint(cx-1,baseY+y,cz-2,STONE_WORN);
+                            decoPaint(cx+1,baseY+y,cz-2,STONE_LIGHT); }
+    decoLine(cx+3,baseY+10,cz-1,cx+4,baseY+4,cz-1,IRON);   // spada
+    decoSet(cx+4,baseY+3,cz-1,BRASS); decoSet(cx+3,baseY+11,cz-1,BRASS);
+    decoBox(cx-4,baseY+5,cz-2,cx-3,baseY+9,cz-2,STONE_WORN); // scudo
+    decoPaint(cx-4,baseY+7,cz-2,BRASS); decoPaint(cx-3,baseY+7,cz-2,CRYSTAL_CYAN);
+    for(int dx=-1;dx<=1;dx++) decoSet(cx+dx,baseY+15,cz,STONE_WORN);
+    decoSet(cx,baseY+16,cz,CRYSTAL_CYAN);
+    for(int i=0;i<5;i++) decoPaint(cx-2+i,baseY+4+i,cz-2,MOSS);
+    for(int sx=-1;sx<=1;sx+=2){
+        decoBox(cx+sx*5-1,baseY+2,cz-3,cx+sx*5+1,baseY+2,cz-1,IRON);
+        decoSet(cx+sx*5,baseY+3,cz-2,EMBER);
+        addLight(Vector3{(cx+sx*5+.5f)*CUBE_SIZE,(baseY+3)*CUBE_SIZE,(cz-2)*CUBE_SIZE},
+                 Color{255,150,70,255},2.4f,.75f,LIGHT_LAVA,sx>0?1.f:3.f,2.f);
+    }
+    gStatueSpot=Vector2{(float)cx,(float)cz}; gStatueSpotOk=true;
+    addDetailAnchor(ANCHOR_STATUE, (float)cx, (float)cz, baseY);
     circleOcc(cx,cz,5,true); decoStats.landmarks++;
 }
 static void placeStoneArch(int cx,int cz,int baseY,uint32_t seed){
@@ -2490,6 +2956,27 @@ static void placeStoneArch(int cx,int cz,int baseY,uint32_t seed){
         for(int dz=-1;dz<=1;dz++) for(int y=0;y<3;y++)
             if(!((dx==-3||dx==4)&&y==0)) decoSet(cx+dx,baseY+14+lift+y,cz+dz,((dx+y)%5==0)?MOSS:STONE_BRICK); }
     decoSet(cx,baseY+18,cz,CRYSTAL_PURPLE);
+    // Dettagli: basamenti/capitelli modanati, scanalature pilastri, chiave di
+    // volta, conci alternati, crepe, rampicanti e lanterne appese.
+    for(int sx=-1;sx<=1;sx+=2){
+        for(int dz=-2;dz<=2;dz++) for(int dx=-2;dx<=2;dx++){
+            decoSet(cx+sx*7+dx,baseY+1,cz+dz,STONE_LIGHT);
+            decoSet(cx+sx*7+dx,baseY+13,cz+dz,STONE_WORN);
+        }
+        for(int y=2;y<=12;y++){
+            decoPaint(cx+sx*7,baseY+y,cz-1,STONE_WORN);   // scanalatura centrale
+            if(y%4==0) decoPaint(cx+sx*7-1,baseY+y,cz-1,MORTAR);
+        }
+        decoSagLine(cx+sx*7,baseY+13,cz-2,cx+sx*7,baseY+10,cz-2,0.0f,IRON);
+        decoSet(cx+sx*7,baseY+9,cz-2,LANTERN);
+        decoSet(cx+sx*7,baseY+8,cz-2,IRON);
+        placeVineStrand(cx+sx*8,baseY+13,cz-2,5);
+    }
+    for(int dx=-8;dx<=8;dx+=2) decoPaint(cx+dx,baseY+16,cz-1,STONE_LIGHT);
+    decoPaint(cx,baseY+17,cz-1,BRASS);                    // chiave di volta
+    decoPaint(cx-4,baseY+15,cz-1,MOSS); decoPaint(cx+5,baseY+14,cz-1,MOSS);
+    gArchSpot=Vector2{(float)cx,(float)cz}; gArchSpotOk=true;
+    addDetailAnchor(ANCHOR_ARCH, (float)cx, (float)cz, baseY);
     circleOcc(cx-7,cz,3,true); circleOcc(cx+7,cz,3,true); decoStats.landmarks++;
 }
 static void placeGate(int cx,int cz,int baseY){
@@ -2501,12 +2988,33 @@ static void placeGate(int cx,int cz,int baseY){
     for(int dx=-6;dx<=6;dx++) decoSet(cx+dx,baseY+9,cz,WOOD_DARK);
     for(int dx=-4;dx<=4;dx++) if(dx!=0){ decoSet(cx+dx,baseY+2,cz,WOOD); decoSet(cx+dx,baseY+5,cz,WOOD); }
     decoSet(cx,baseY+10,cz,LANTERN);
+    // Dettagli cancello: diagonali, cerniere ferro, chiavistello, puntali
+    decoLine(cx-4,baseY+2,cz-1,cx-1,baseY+5,cz-1,WOOD_DARK);
+    decoLine(cx+4,baseY+2,cz-1,cx+1,baseY+5,cz-1,WOOD_DARK);
+    for(int sx=-1;sx<=1;sx+=2){
+        decoPaint(cx+sx*4,baseY+2,cz,IRON); decoPaint(cx+sx*4,baseY+5,cz,IRON);
+        decoSet(cx+sx*5,baseY+10,cz,BRASS);
+    }
+    decoBox(cx-1,baseY+4,cz-1,cx+1,baseY+4,cz-1,IRON);
+    decoSet(cx,baseY+11,cz,IRON);
+    addDetailAnchor(ANCHOR_GATE, (float)cx, (float)cz, baseY);
     circleOcc(cx-5,cz,2,true); circleOcc(cx+5,cz,2,true); decoStats.landmarks++;
 }
 static void placeTorchPost(int x,int z,int topY,bool lamp){
-    for(int y=1;y<=6;y++) decoSet(x,topY+y,z,lamp?METAL_DARK:WOOD_DARK);
-    if(lamp){ decoSet(x,topY+7,z,METAL_DARK); decoSet(x,topY+8,z,LANTERN); decoSet(x,topY+9,z,METAL_DARK); }
-    else { decoSet(x,topY+7,z,WOOD); decoSet(x,topY+8,z,LAVA); }
+    // Base pietra, palo con fasce, gabbia lanterna / torcia avvolta con fiamma
+    decoSet(x,topY+1,z,STONE_WORN);
+    for(int y=2;y<=6;y++) decoSet(x,topY+y,z,lamp?IRON:WOOD_DARK);
+    decoPaint(x,topY+3,z,BRASS); decoPaint(x,topY+6,z,IRON);
+    if(lamp){
+        decoSet(x-1,topY+7,z,IRON); decoSet(x+1,topY+7,z,IRON);
+        decoSet(x,topY+7,z-1,IRON); decoSet(x,topY+7,z+1,IRON);
+        decoSet(x,topY+8,z,LANTERN);
+        decoBox(x-1,topY+9,z-1,x+1,topY+9,z+1,IRON);
+        decoSet(x,topY+10,z,BRASS);
+    } else {
+        decoSet(x,topY+7,z,LEATHER); decoPaint(x,topY+7,z,ROPE);
+        decoSet(x,topY+8,z,EMBER); decoSet(x,topY+9,z,LAVA);
+    }
     addLight(Vector3{(x+.5f)*CUBE_SIZE,(topY+8)*CUBE_SIZE,(z+.5f)*CUBE_SIZE},
              Color{255,190,100,255},2.8f,.85f,LIGHT_LANTERN,hash3D(x,0,z,991u)*6.f,2.f);
     occMark(x,z,true); decoStats.lanterns++;
@@ -2519,6 +3027,7 @@ static void placeSmallProps(int cx,int cz,int baseY,uint32_t seed){
     decoSet(cx+5,baseY+3,cz,LEAVES); decoSet(cx+4,baseY+4,cz,LEAVES_LIGHT);
     decoSet(cx+6,baseY+4,cz,FLOWER_PINK); decoSet(cx+5,baseY+5,cz,LEAVES_LIGHT);
     placeCrate(cx-5,baseY,cz+2); placeBarrel(cx+8,baseY,cz+3);
+    addDetailAnchor(ANCHOR_SMALLPROPS, (float)cx + 2.0f, (float)cz + 2.0f, baseY);
     circleOcc(cx+1,cz+1,3,true);
 }
 // Ponte v3: SOLO su attraversamento vero (acqua/burrone/void tra due sponde).
@@ -2549,11 +3058,41 @@ static void placeBridgeSpan(int sx, int sz, int deckY, int dirX, int dirZ, int l
             occMark(tx, tz, false); // impalcato calpestabile, non blocca BFS
         }
     }
+    // Dettagli ponte: assi alternate con giunti, travi laterali, pali con
+    // cappello ottone, parapetto corda con freccia, controventi ai piloni.
+    for (int i = -2; i <= len + 1; i++) {
+        int lift = (int)roundf(1.6f * sinf(3.14159f * std::clamp((float)i / (float)len, 0.0f, 1.0f)));
+        for (int w = -2; w <= 2; w++) {
+            int tx = sx + dirX * i + px * w, tz = sz + dirZ * i + pz * w;
+            if (abs(w) < 2) decoPaint(tx, deckY + lift, tz, ((i + w) & 1) ? WOOD_LIGHT : WOOD_WEATHERED);
+            if (abs(w) == 2) decoPaint(tx, deckY + lift, tz, WOOD_DARK);
+            if (i % 7 == 3 && abs(w) == 2) {
+                decoPaint(tx, deckY + lift - 1, tz, STONE_LIGHT); // cappello pilone
+                decoLine(tx, deckY + lift - 4, tz,
+                         tx + dirX * 3, deckY + lift - 1, tz + dirZ * 3, WOOD_DARK);
+            }
+        }
+        if (i % 4 == 1) for (int w = -2; w <= 2; w += 4) {
+            int tx = sx + dirX * i + px * w, tz = sz + dirZ * i + pz * w;
+            decoSet(tx, deckY + lift + 3, tz, BRASS);
+        }
+    }
+    for (int w = -2; w <= 2; w += 4) {
+        int prevI = -1;
+        int prevLift = 0;
+        for (int i = 3; i <= len; i += 4) {
+            int lift = (int)roundf(1.6f * sinf(3.14159f * std::clamp((float)i / (float)len, 0.0f, 1.0f)));
+            decoSagLine(sx + dirX * prevI + px * w, deckY + prevLift + 2, sz + dirZ * prevI + pz * w,
+                        sx + dirX * i + px * w, deckY + lift + 2, sz + dirZ * i + pz * w, 0.8f, ROPE);
+            prevI = i; prevLift = lift;
+        }
+    }
     // lanterne alle due testate
     const int ends[2] = { -1, len };
     for (int e = 0; e < 2; e++) {
         int tx = sx + dirX * ends[e] + px * 2, tz = sz + dirZ * ends[e] + pz * 2;
         decoSet(tx, deckY + 3, tz, LANTERN);
+        decoSet(tx, deckY + 4, tz, IRON); decoSet(tx, deckY + 2, tz, IRON);
         addLight(Vector3{ (tx + 0.5f) * CUBE_SIZE, (float)(deckY + 3) * CUBE_SIZE, (tz + 0.5f) * CUBE_SIZE },
                  Color{ 255, 196, 108, 255 }, 3.2f, 0.9f, LIGHT_LANTERN, hash3D(tx, 0, tz, seed) * 6.0f, 2.0f);
     }
@@ -2604,9 +3143,24 @@ static void placeRuins(int cx, int cz, int baseY, uint32_t seed) {
         int vy = baseY + std::max(3, std::min(pillarH[0], pillarH[1]) - (int)(hash3D(cx + vx, baseY, cz, seed + 31u) * 4.0f));
         placeVineStrand(vx, vy, cz - 2, 2 + (int)(hash3D(vx, vy, cz, seed + 33u) * 4.0f));
     }
+    // Dettagli rovine: basamenti modanati, scanalature, conci caduti, crepe
+    for (int k = 0; k < 2; k++) {
+        int px = cx + ((k == 0) ? -sep : sep);
+        for (int dz = -2; dz <= 2; dz++) for (int dx = -2; dx <= 2; dx++)
+            decoSet(px + dx, baseY + 1, cz + dz, ((dx + dz) & 1) ? STONE_WORN : STONE_LIGHT);
+        for (int y = 2; y <= pillarH[k]; y++) {
+            decoPaint(px, baseY + y, cz - 1, STONE_WORN);
+            if (y % 3 == 0) decoPaint(px - 1, baseY + y, cz - 1, MORTAR);
+            if (hash3D(px, baseY + y, cz, seed + 77u) < 0.18f) decoPaint(px + 1, baseY + y, cz - 1, MOSS);
+        }
+    }
+    decoBox(cx - 3, baseY + 1, cz + 3, cx - 1, baseY + 2, cz + 4, STONE_WORN); // concio caduto
+    decoPaint(cx - 2, baseY + 2, cz + 3, MOSS);
+    decoBox(cx + 4, baseY + 1, cz - 5, cx + 5, baseY + 1, cz - 4, STONE_LIGHT);
     // masso ai piedi delle rovine
     int bx = cx + 1, bz = cz + 4;
     if (terrainTopBlock(bx, bz) == SLOPE) placeBoulder(bx, bz, heightMap[mapIdx(bx, bz)], seed + 41u, 0.6f);
+    addDetailAnchor(ANCHOR_RUINS, (float)cx, (float)cz, baseY);
     circleOcc(cx, cz, sep + 2, true);
     decoStats.ruins++;
     decoStats.landmarks++;
@@ -2655,11 +3209,53 @@ static void placePortalShrine(int cx, int cz, int baseY, uint32_t seed) {
         decoSet(cx + dx, baseY + y, cz + dz, am);
     }
     // superficie del portale viola emissiva (7 x 11) e cristalli ai lati
-    for (int dy = 3; dy <= 13; dy++) for (int dx = -3; dx <= 3; dx++) decoSet(cx + dx, baseY + dy, cz, PORTAL);
+    for (int dy = 3; dy <= 13; dy++) for (int dx = -3; dx <= 3; dx++) {
+        // Gradiente portale: nucleo chiaro centro/basso, viola ai bordi/alto.
+        bool core = (abs(dx) <= 1 && dy <= 10) || (abs(dx) <= 2 && dy <= 6);
+        decoSet(cx + dx, baseY + dy, cz, core ? PORTAL_CORE : PORTAL);
+    }
     for (int s = -1; s <= 1; s += 2) for (int k = 0; k < 5; k++) decoSet(cx + s * 5, baseY + 3 + k, cz - 1, CRYSTAL_PURPLE);
+    // Dettagli portale: anello intarsiato piattaforma, modanature pilastri,
+    // cornice interna ottone, rune emissive, bracieri, catene lanterne.
+    for (int dz = -R; dz <= R; dz++) for (int dx = -R; dx <= R; dx++) {
+        float d = hypotf((float)dx, (float)dz);
+        if (d > 10.6f && d < 11.6f) decoPaint(cx + dx, baseY, cz + dz, BRASS);
+        if (d > 7.6f && d < 8.4f && ((dx + dz) % 4 == 0)) decoPaint(cx + dx, baseY, cz + dz, CRYSTAL_PURPLE);
+    }
+    for (int side = -1; side <= 1; side += 2) {
+        int px = cx + side * 9;
+        for (int dz = -2; dz <= 2; dz++) for (int dx = -2; dx <= 2; dx++) {
+            decoSet(px + dx, baseY + 1, cz + dz, STONE_LIGHT);
+            decoSet(px + dx, baseY + 16, cz + dz, STONE_WORN);
+        }
+        for (int y = 2; y <= 15; y++) {
+            decoPaint(px, baseY + y, cz - 1, STONE_WORN);
+            if (y % 4 == 0) decoPaint(px - 1, baseY + y, cz - 1, MORTAR);
+        }
+        decoSagLine(px, baseY + 16, cz - 2, px, baseY + 12, cz - 2, 0.0f, IRON);
+        decoBox(cx + side * 6 - 1, baseY + 2, cz - 5, cx + side * 6 + 1, baseY + 2, cz - 3, IRON);
+        decoSet(cx + side * 6, baseY + 3, cz - 4, EMBER);
+    }
+    for (int dy = 2; dy <= 14; dy++) {
+        decoSet(cx - 4, baseY + dy, cz, (dy % 3 == 0) ? CRYSTAL_PURPLE : STONE_WORN);
+        decoSet(cx + 4, baseY + dy, cz, (dy % 3 == 1) ? CRYSTAL_PURPLE : STONE_WORN);
+    }
+    for (int dx = -4; dx <= 4; dx++) {
+        decoSet(cx + dx, baseY + 14, cz, (dx == 0) ? BRASS : STONE_WORN);
+        decoSet(cx + dx, baseY + 2, cz, STONE_LIGHT);
+    }
+    for (int dx = -11; dx <= 11; dx += 2) decoPaint(cx + dx, baseY + 18, cz - 1, STONE_LIGHT);
+    decoPaint(cx, baseY + 19, cz - 1, BRASS);
     Vector3 pl = { (cx + 0.5f) * CUBE_SIZE, (float)(baseY + 8) * CUBE_SIZE, (cz + 0.5f) * CUBE_SIZE };
-    addLight(pl, Color{ 172, 92, 255, 255 }, 7.5f, 1.15f, LIGHT_PORTAL, 0.0f, 1.6f);
+    addLight(pl, Color{ 190, 112, 255, 255 }, 8.5f, 1.35f, LIGHT_PORTAL, 0.0f, 0.0f);
+    // Reference portale: bracieri caldi e alone ambra su scale/pavimento.
+    for (int side = -1; side <= 1; side += 2)
+        addLight(Vector3{ (cx + side * 6 + 0.5f) * CUBE_SIZE, (float)(baseY + 4) * CUBE_SIZE, (float)(cz - 4) * CUBE_SIZE },
+                 Color{ 255, 158, 64, 255 }, 5.2f, 1.15f, LIGHT_LANTERN, side > 0 ? 1.0f : 3.0f, 0.0f);
+    addLight(Vector3{ (cx + 0.5f) * CUBE_SIZE, (float)(baseY + 3) * CUBE_SIZE, (float)(cz - 7) * CUBE_SIZE },
+             Color{ 255, 190, 104, 255 }, 6.0f, 0.75f, LIGHT_WINDOW, 0.0f, 0.0f);
     staticEmitters.push_back(StaticEmitter{ pl, PART_PORTAL, 2.6f });
+    addDetailAnchor(ANCHOR_PORTAL, (float)cx, (float)cz, baseY);
     circleOcc(cx, cz, R + 2, true);
     decoStats.portals++;
     decoStats.landmarks++;
@@ -2697,6 +3293,25 @@ static void placeCrystalAltar(int cx, int cz, int baseY, uint32_t seed) {
     }
     // lanterne calde sul bordo
     decoSet(cx - 8, baseY + 1, cz, LANTERN); decoSet(cx + 8, baseY + 1, cz, LANTERN);
+    // Dettagli altare: intarsio gradini, fasce ottone cristallo, schegge
+    // secondarie, candele/offerte, lanterne in gabbia.
+    for (int dz = -9; dz <= 9; dz++) for (int dx = -9; dx <= 9; dx++) {
+        float d = hypotf((float)dx, (float)dz);
+        if (d > 6.6f && d < 7.4f && ((dx - dz) % 3 == 0)) decoPaint(cx + dx, baseY + 2, cz + dz, BRASS);
+        if (d > 8.4f && d < 9.2f) decoPaint(cx + dx, baseY, cz + dz, STONE_LIGHT);
+    }
+    for (int dy = 3; dy < H; dy += 6) decoPaint(cx, baseY + 3 + dy, cz - 1, BRASS);
+    for (int k = 0; k < 6; k++) {
+        float a = (float)k * 1.047f;
+        int sx = cx + (int)roundf(cosf(a) * 4.0f), sz = cz + (int)roundf(sinf(a) * 4.0f);
+        decoSet(sx, baseY + 3, sz, CRYSTAL_CYAN);
+        decoSet(sx, baseY + 4, sz, (k & 1) ? CRYSTAL_BLUE : CRYSTAL_CYAN);
+        decoSet(cx + (int)roundf(cosf(a) * 7.0f), baseY + 2, cz + (int)roundf(sinf(a) * 7.0f), LANTERN);
+    }
+    decoBox(cx - 3, baseY + 3, cz - 6, cx - 1, baseY + 3, cz - 5, BRASS); // ciotola offerte
+    decoSet(cx - 2, baseY + 4, cz - 6, FLOWER_PINK);
+    gAltarSpot = Vector2{(float)cx, (float)cz}; gAltarSpotOk = true;
+    addDetailAnchor(ANCHOR_ALTAR, (float)cx, (float)cz, baseY);
     Vector3 al = { (cx + 0.5f) * CUBE_SIZE, (float)(baseY + 14) * CUBE_SIZE, (cz + 0.5f) * CUBE_SIZE };
     addLight(al, Color{ 96, 180, 248, 255 }, 6.0f, 1.0f, LIGHT_ALTAR, 0.8f, 1.9f);
     staticEmitters.push_back(StaticEmitter{ al, PART_SPARK, 1.4f });
@@ -2774,8 +3389,43 @@ static void placeMineProps(const MountainCave& cave, uint32_t seed) {
         if (terrainTopBlock(brX + 1, brZ + 1) == SLOPE) placeBarrel(brX, heightMap[mapIdx(brX + 1, brZ + 1)], brZ);
         placeCrystalCluster(bx - (int)roundf(dx * 2.0f) + (int)roundf(px * side * 4.0f),
                             bz - (int)roundf(dz * 2.0f) + (int)roundf(pz * side * 4.0f), seed + 71u, false, 0.7f, true);
+        // Dettagli miniera: controventi telaio, carrello con ruote/assi/carico
+        // minerale, piccone appoggiato, lanterna in gabbia con catena.
+        for (int k = -1; k <= 1; k += 2) {
+            int fx = (int)roundf(bx + px * side * (float)k * 3.0f);
+            int fz = (int)roundf(bz + pz * side * (float)k * 3.0f);
+            if (terrainTopBlock(fx, fz) == SLOPE) {
+                int fy = heightMap[mapIdx(fx, fz)];
+                decoLine(fx, fy + 5, fz,
+                         (int)roundf(fx - px * side * 2.0f), ly, (int)roundf(fz - pz * side * 2.0f), WOOD_DARK);
+                decoPaint(fx, fy + 8, fz, IRON);
+            }
+        }
+        if (terrainTopBlock(cx, cz) == SLOPE) {
+            int cy = heightMap[mapIdx(cx, cz)];
+            for (int w = -1; w <= 1; w += 2) for (int u = -1; u <= 1; u += 2) {
+                int mx = cx + (int)roundf(px * side * (float)w * 2.0f) + (int)roundf(dx * (float)u);
+                int mz = cz + (int)roundf(pz * side * (float)w * 2.0f) + (int)roundf(dz * (float)u);
+                decoSet(mx, cy + 1, mz, IRON);            // ruota
+                decoPaint(mx, cy + 1, mz, BRASS);         // mozzo
+            }
+            decoSet(cx, cy + 5, cz, ORE);                 // carico minerale
+            decoSet(cx + (int)roundf(dx), cy + 5, cz + (int)roundf(dz), CRYSTAL_CYAN);
+            decoSet(cx - (int)roundf(px * side), cy + 5, cz - (int)roundf(pz * side), ORE);
+            decoPaint(cx, cy + 4, cz, IRON);
+        }
+        decoLine(bx + 4, ty + 1, bz + 3, bx + 5, ty + 5, bz + 3, WOOD_LIGHT); // piccone
+        decoLine(bx + 4, ty + 5, bz + 3, bx + 6, ty + 6, bz + 3, IRON);
+        decoLine(bx + (int)roundf(px * side * 3.0f), ly, bz + (int)roundf(pz * side * 3.0f),
+                 bx + (int)roundf(px * side * 3.0f), ly + 1, bz + (int)roundf(pz * side * 3.0f), IRON);
+        gMineSpot = Vector2{(float)bx, (float)bz}; gMineSpotOk = true;
+        addDetailAnchor(ANCHOR_MINE, (float)bx, (float)bz, ty);
         decoSet(bx + (int)roundf(px * side * 3.0f), ly + 1, bz + (int)roundf(pz * side * 3.0f), LANTERN);
-        addLight(Vector3{ (bx + 0.5f) * CUBE_SIZE, (float)(ly + 1) * CUBE_SIZE, (bz + 0.5f) * CUBE_SIZE }, Color{ 255, 196, 108, 255 }, 3.8f, 0.95f, LIGHT_LANTERN, 2.2f, 9.0f);
+        decoSet(bx + (int)roundf(px * side * 3.0f), ly + 2, bz + (int)roundf(pz * side * 3.0f), IRON);
+        addLight(Vector3{ (bx + 0.5f) * CUBE_SIZE, (float)(ly + 1) * CUBE_SIZE, (bz + 0.5f) * CUBE_SIZE }, Color{ 255, 176, 82, 255 }, 5.4f, 1.15f, LIGHT_LANTERN, 2.2f, 0.0f);
+        // Alone caldo che entra nella bocca della caverna, non solo fuori.
+        addLight(Vector3{ (ex - dx * 5.0f + 0.5f) * CUBE_SIZE, (float)(ly + 2) * CUBE_SIZE, (ez - dz * 5.0f + 0.5f) * CUBE_SIZE },
+                 Color{ 255, 154, 64, 255 }, 6.2f, 0.95f, LIGHT_WINDOW, 4.0f, 0.0f);
         decoStats.mines++;
         decoStats.lanterns++;
         return;
@@ -2829,6 +3479,7 @@ static void placeWaterPool(int cx, int cz, int radius, uint32_t seed) {
     }
     staticEmitters.push_back(StaticEmitter{ Vector3{ (cx + 0.5f) * CUBE_SIZE, (float)(surfY + 1) * CUBE_SIZE, (cz + 0.5f) * CUBE_SIZE }, PART_SPLASH, (float)radius * 0.6f });
     gLakeSpots.push_back(Vector2{ (float)cx, (float)cz });
+    addDetailAnchor(ANCHOR_LAKE, (float)cx, (float)cz, baseY);
     decoStats.waterPools++;
 }
 
@@ -2885,7 +3536,7 @@ static void placeCaveDetails(const MountainCave& cave, uint32_t seed) {
         if (gridData[gridIdx(fx, ft, fz)] == PLAIN) gridData[gridIdx(fx, ft, fz)] = LAVA;
     }
     Vector3 lavaPos = { (cx + 0.5f) * CUBE_SIZE, (float)(chamberY - 4) * CUBE_SIZE, (cz + 0.5f) * CUBE_SIZE };
-    addLight(lavaPos, Color{ 255, 116, 40, 255 }, 5.0f, 1.0f, LIGHT_LAVA, rng.range(0.0f, 6.28f), 2.0f);
+    addLight(lavaPos, Color{ 255, 116, 40, 255 }, 8.0f, 1.25f, LIGHT_LAVA, rng.range(0.0f, 6.28f), 0.0f);
     staticEmitters.push_back(StaticEmitter{ lavaPos, PART_EMBER, 1.6f });
     // stalagmiti e cristalli lungo il perimetro
     for (int i = 0; i < 10; i++) {
@@ -3108,12 +3759,12 @@ static void scatterNature(uint32_t seed, Vector2 start, Rng& rng) {
             else if (b == BIOME_CRYSTAL) kind = 1;
             else kind = (rng.f() < 0.06f) ? 2 : 0;
             if (kind == 1) {
-                placePineTree(x, z, ty, 20 + (int)rng.range(0.0f, 12.0f), seed);
+                placePineTree(x, z, ty, 15 + (int)rng.range(0.0f, 8.0f), seed);
             } else if (kind == 2) {
-                placeOakTree(x, z, ty, 16 + (int)rng.range(0.0f, 7.0f), true, false, seed);
+                placeOakTree(x, z, ty, 12 + (int)rng.range(0.0f, 5.0f), true, false, seed);
             } else {
                 bool big = rng.f() < 0.08f;
-                int h = big ? (34 + (int)rng.range(0.0f, 9.0f)) : (18 + (int)rng.range(0.0f, 10.0f));
+                int h = big ? (22 + (int)rng.range(0.0f, 7.0f)) : (13 + (int)rng.range(0.0f, 6.0f));
                 placeOakTree(x, z, ty, h, false, big, seed);
             }
         }
@@ -3234,9 +3885,9 @@ static void generateScatter(uint32_t seed) {
             float roll = hash3D(x, 17, z, seed + 7107u);
             float pick = hash3D(x, 19, z, seed + 7109u);
             if (top == SLOPE && pathMask[idx] < 0.015f) {
-                chance = (biome == BIOME_FOREST) ? 0.78f : ((biome == BIOME_CRYSTAL) ? 0.34f : 0.72f);
+                chance = (biome == BIOME_FOREST) ? 0.62f : ((biome == BIOME_CRYSTAL) ? 0.28f : 0.50f);
                 if (pick < 0.34f) variant = (pick < 0.18f) ? 0 : 1;                    // erba
-                else if (pick < 0.42f) variant = (uint8_t)(5 + (int)(roll * 5.0f) % 5); // fiori
+                else if (pick < 0.385f) variant = (uint8_t)(5 + (int)(roll * 5.0f) % 5); // fiori, pochi
                 else if (pick < 0.50f) variant = (pick < 0.46f) ? 10 : 11;             // cespugli
                 else if (pick < 0.58f) variant = (uint8_t)(12 + (int)(roll * 3.0f) % 3); // sassi
                 else if (pick < 0.66f) variant = (biome == BIOME_FOREST) ? 4 : 3;      // felce/trifoglio
@@ -3287,7 +3938,7 @@ static void generateScatter(uint32_t seed) {
             ScatterInstance inst;
             inst.base = { (x + 0.5f) * CUBE_SIZE, (float)(ty + 1) * CUBE_SIZE, (z + 0.5f) * CUBE_SIZE };
             inst.variant = variant;
-            inst.scale = 0.82f + hash3D(x, 23, z, seed + 7111u) * 0.38f
+            inst.scale = 1.08f + hash3D(x, 23, z, seed + 7111u) * 0.42f
                        + clusterBoost * 0.35f; // vegetazione alta nei cluster
             inst.phase = hash3D(x, 29, z, seed + 7113u) * 6.2831853f;
             gScatter.push_back(inst);
@@ -3296,6 +3947,334 @@ static void generateScatter(uint32_t seed) {
     }
 }
 
+
+// ----------------------------------------------------------------------------
+// Prop piccoli di dettaglio a micro-voxel 1/8 (approvati da Leonardo).
+// Verdure, fiori, scatter naturale e oggetti contestuali villaggio/rovine/
+// portale. Le istanze sono piazzate qui; geometria template 1/8 + LOD 1/4,
+// greedy meshing e mesh per chunk sono nella sezione scatter più sotto.
+// Non bloccano BFS/percorso: niente decoBlocked, supporto sempre verificato.
+// ----------------------------------------------------------------------------
+enum SmallPropVariant : uint8_t {
+    SP_CARROT=0, SP_PUMPKIN=1, SP_WHEAT=2, SP_CABBAGE=3,
+    SP_FLOWER_RED=4, SP_FLOWER_YELLOW=5, SP_FLOWER_PURPLE=6, SP_FLOWER_PINK=7,
+    SP_GRASS=8, SP_GRASS_TALL=9, SP_FERN=10, SP_BUSH=11,
+    SP_MUSHROOM=12, SP_MUSHROOM_GLOW=13, SP_STONES=14, SP_MOSS_STONE=15,
+    SP_LEAVES=16, SP_TWIG=17, SP_MOSS=18, SP_LANTERN=19, SP_TORCH=20,
+    SP_CANDLE=21, SP_BOTTLE=22, SP_JAR=23, SP_BOOKS=24, SP_TOOL=25,
+    SP_PRODUCE_CRATE=26, SP_SACK=27, SP_CRATE=28, SP_BARREL=29,
+    SP_CRYSTAL_CYAN=30, SP_CRYSTAL_PURPLE=31, SP_FLOWER_POT=32,
+    SP_BUCKET=33, SP_ROPE=34, SP_BREAD=35, SP_POTION=36, SP_REEDS=37,
+    SP_DRY_GRASS=38, SP_CLOVER=39, SP_SEEDLING=40, SP_BERRY_BUSH=41,
+    SP_VARIANT_COUNT=42
+};
+struct SmallPropInstance {
+    Vector3 base;       // superficie di appoggio, coordinate mondo
+    uint8_t variant;
+    float scale;
+    float phase;
+    uint8_t rot;        // rotazioni a quarti di giro: niente angoli arbitrari
+};
+static std::vector<SmallPropInstance> gSmallProps;
+static std::vector<uint8_t> gSmallPropOccupancy;
+static int gSmallPropCounts[SP_VARIANT_COUNT] = {};
+static int gSmallPropDrawnNearInstances = 0;
+static int gSmallPropDrawnFarInstances = 0;
+static long gSmallPropDrawnNearVertices = 0;
+static long gSmallPropDrawnFarVertices = 0;
+static long gSmallPropDrawnNearQuads = 0;
+static long gSmallPropDrawnFarQuads = 0;
+
+static float smallPropFootprint(uint8_t v) {
+    switch (v) {
+        case SP_PUMPKIN: case SP_BUSH: case SP_BERRY_BUSH: case SP_PRODUCE_CRATE:
+        case SP_SACK: case SP_CRATE: case SP_BARREL: return 1.45f;
+        case SP_GRASS: case SP_GRASS_TALL: case SP_FERN: case SP_STONES:
+        case SP_MOSS_STONE: case SP_LEAVES: case SP_TWIG: case SP_MOSS:
+        case SP_REEDS: case SP_DRY_GRASS: return 1.25f;
+        default: return 0.85f;
+    }
+}
+
+// Controlla appoggio e aria libera sopra una superficie già nota (banco,
+// davanzale, piattaforma, rim pozzo, piano forno). surfaceY è in celle:
+// il voxel solido di appoggio sta a surfaceY-1.
+static bool smallPropSurfaceFree(int x, int z, int surfaceY, uint8_t variant) {
+    if (x < 2 || x >= WORLD_X - 2 || z < 2 || z >= WORLD_Z - 2) return false;
+    if (surfaceY < 2 || surfaceY >= WORLD_Y - 5) return false;
+    if (gSmallPropOccupancy[mapIdx(x, z)]) return false;
+    // Superfici elevate strette (banco/piano/piattaforma): basta il centro.
+    int r = (surfaceY > heightMap[mapIdx(x, z)] + 1) ? 0 : ((smallPropFootprint(variant) > 1.2f) ? 1 : 0);
+    for (int dz = -r; dz <= r; dz++) for (int dx = -r; dx <= r; dx++) {
+        int tx = x + dx, tz = z + dz;
+        if (gridData[gridIdx(tx, surfaceY - 1, tz)] == AIR) return false;
+        uint8_t below = gridData[gridIdx(tx, surfaceY - 1, tz)];
+        if (below == WATER || below == WATER_DEEP || below == LAVA || below == PORTAL) return false;
+        for (int y = surfaceY; y <= surfaceY + 2; y++) {
+            uint8_t id = gridData[gridIdx(tx, y, tz)];
+            if (id != AIR) return false;
+        }
+    }
+    return true;
+}
+
+static bool addSmallPropSurface(uint8_t variant, int x, int z, int surfaceY,
+                                uint32_t seed, float scale = 1.0f) {
+    if ((int)gSmallProps.size() >= MAX_SMALL_PROP_INSTANCES) return false;
+    if (!smallPropSurfaceFree(x, z, surfaceY, variant)) return false;
+    SmallPropInstance inst;
+    inst.base = { (x + 0.5f) * CUBE_SIZE, (float)surfaceY * CUBE_SIZE, (z + 0.5f) * CUBE_SIZE };
+    inst.variant = variant;
+    inst.scale = scale * (0.92f + hash3D(x, surfaceY, z, seed + 9101u) * 0.16f);
+    inst.phase = hash3D(x, 31, z, seed + 9103u) * 6.2831853f;
+    inst.rot = (uint8_t)((int)(hash3D(x, 37, z, seed + 9107u) * 4.0f) & 3);
+    gSmallProps.push_back(inst);
+    gSmallPropOccupancy[mapIdx(x, z)] = 1;
+    gSmallPropCounts[variant]++;
+    decoStats.smallProps18++;
+    return true;
+}
+
+// Piazzamento a terra: solo verde/percorso secondario solido, pendenza
+// locale contenuta, fuori dal rosso e da acqua/void. allowFarm appoggia
+// sopra FARM_SOIL già piazzato nell'orto.
+static bool addSmallPropGround(uint8_t variant, int x, int z, uint32_t seed,
+                               float scale = 1.0f, bool allowFarm = false,
+                               bool allowPathEdge = false) {
+    if ((int)gSmallProps.size() >= MAX_SMALL_PROP_INSTANCES) return false;
+    if (x < 3 || x >= WORLD_X - 3 || z < 3 || z >= WORLD_Z - 3) return false;
+    size_t idx = mapIdx(x, z);
+    if (shapeMask[idx] < 0.84f || gSmallPropOccupancy[idx]) return false;
+    if (pathMask[idx] > 0.015f) return false;
+    if (!allowPathEdge && pathDistance[idx] < 23.0f) return false;
+    if (allowPathEdge && pathDistance[idx] < 21.0f) return false;
+    uint8_t top = terrainTopBlock(x, z);
+    if (top != SLOPE && !(allowPathEdge && top == PLAIN)) return false;
+    int ty = heightMap[idx];
+    if (ty <= 0 || ty >= WORLD_Y_OFFSET + YELLOW_START_VOXELS - 4) return false;
+    int surfaceY = ty + 1;
+    if (allowFarm && gridData[gridIdx(x, ty + 1, z)] == FARM_SOIL) surfaceY = ty + 2;
+    int r = (smallPropFootprint(variant) > 1.2f) ? 1 : 0;
+    for (int dz = -r; dz <= r; dz++) for (int dx = -r; dx <= r; dx++) {
+        int tx = x + dx, tz = z + dz;
+        size_t ti = mapIdx(tx, tz);
+        if (shapeMask[ti] < 0.80f || pathMask[ti] > 0.02f) return false;
+        int th = heightMap[ti];
+        if (th <= 0 || abs(th - ty) > 2) return false;
+        uint8_t ttop = terrainTopBlock(tx, tz);
+        if (ttop != SLOPE && !(allowPathEdge && ttop == PLAIN)) return false;
+        // Sopra la superficie deve esserci aria: niente intersezioni con
+        // muri, tronchi, rocce o altre decorazioni solide.
+        for (int y = surfaceY; y <= surfaceY + 2; y++) {
+            uint8_t id = gridData[gridIdx(tx, y, tz)];
+            // Nell'orto le file CROP/GRASS_DARK sono già lì: il prop 1/8
+            // sta tra le coltivazioni, non deve essere scartato per loro.
+            if (allowFarm && (id == CROP || id == GRASS_DARK || id == FARM_SOIL)) continue;
+            if (id != AIR) return false;
+        }
+    }
+    return addSmallPropSurface(variant, x, z, surfaceY, seed, scale);
+}
+
+static int addSmallPropsNear(const DetailAnchor& a, const uint8_t* variants, int variantCount,
+                             int wanted, float radiusMin, float radiusMax,
+                             uint32_t seed, float scale = 1.0f) {
+    Rng rng = { seed ^ ((uint32_t)(a.x * 73856093.0f) ^ (uint32_t)(a.z * 19349663.0f) ^ (uint32_t)a.kind * 2654435761u) };
+    int placed = 0;
+    for (int attempt = 0; attempt < wanted * 18 && placed < wanted; attempt++) {
+        float ang = rng.range(0.0f, 6.2831853f);
+        float dist = rng.range(radiusMin, radiusMax);
+        int x = (int)roundf(a.x + cosf(ang) * dist);
+        int z = (int)roundf(a.z + sinf(ang) * dist);
+        uint8_t v = variants[(int)(rng.f() * (float)variantCount) % variantCount];
+        if (addSmallPropGround(v, x, z, seed + (uint32_t)attempt * 17u, scale)) placed++;
+    }
+    return placed;
+}
+
+static void generateSmallProps(uint32_t seed) {
+    gSmallProps.clear();
+    gSmallProps.reserve(MAX_SMALL_PROP_INSTANCES);
+    gSmallPropOccupancy.assign((size_t)WORLD_X * WORLD_Z, 0);
+    for (int i = 0; i < SP_VARIANT_COUNT; i++) gSmallPropCounts[i] = 0;
+    decoStats.smallProps18 = 0;
+    // Lo scatter esistente diventa anch'esso 1/8: marca le sue celle per
+    // non sovrapporre i dettagli contestuali esattamente sopra.
+    for (const ScatterInstance& s : gScatter) {
+        int x = (int)floorf(s.base.x / CUBE_SIZE), z = (int)floorf(s.base.z / CUBE_SIZE);
+        if (x >= 0 && x < WORLD_X && z >= 0 && z < WORLD_Z)
+            gSmallPropOccupancy[mapIdx(x, z)] = 1;
+    }
+
+    // --- Dettagli contestuali per landmark ---
+    for (const DetailAnchor& a : gDetailAnchors) {
+        int ax = (int)roundf(a.x), az = (int)roundf(a.z);
+        switch (a.kind) {
+            case ANCHOR_HUT: {
+                static const uint8_t v[] = {SP_FLOWER_POT,SP_BUCKET,SP_TOOL,SP_SACK,SP_CRATE,SP_BARREL,SP_FLOWER_RED,SP_FLOWER_PINK,SP_FLOWER_POT,SP_SACK,SP_CRATE,SP_LANTERN,SP_CANDLE,SP_BOOKS};
+                addSmallPropsNear(a, v, 14, 12, 8.0f, 15.0f, seed + 1001u);
+                break;
+            }
+            case ANCHOR_STALL: {
+                // Merci 1/8 sul banco vero (superficie baseY+4), non a terra.
+                static const uint8_t counter[] = {SP_PRODUCE_CRATE,SP_BOTTLE,SP_JAR,SP_BREAD,SP_BOOKS,SP_POTION,SP_CANDLE};
+                // Ancora = centro bancarella (x0+4,z0+2): il banco vero sta
+                // a x ax-4..ax+4, z az-2..az-1. Slot liberi garantiti per
+                // due cassette merci sulla fila davanti (dx pari, z0).
+                addSmallPropSurface(SP_PRODUCE_CRATE, ax - 2, az - 2, a.baseY + 4, seed + 1105u, 0.82f);
+                addSmallPropSurface(SP_PRODUCE_CRATE, ax + 2, az - 2, a.baseY + 4, seed + 1107u, 0.82f);
+                for (int i = 0; i < 14; i++) {
+                    int x = ax - 4 + (int)(hash3D(ax, i, az, seed + 1101u) * 9.0f);
+                    int z = az - 2 + (int)(hash3D(ax, i, az, seed + 1103u) * 2.0f);
+                    addSmallPropSurface(counter[i % 7], x, z, a.baseY + 4, seed + 1111u + (uint32_t)i * 13u, 0.82f);
+                }
+                static const uint8_t v[] = {SP_PRODUCE_CRATE,SP_PUMPKIN,SP_SACK,SP_CRATE,SP_BARREL,SP_JAR,SP_BOTTLE,SP_FLOWER_YELLOW};
+                addSmallPropsNear(a, v, 8, 10, 7.0f, 13.0f, seed + 1121u);
+                break;
+            }
+            case ANCHOR_GARDEN: {
+                // Orto vero: carote/cavoli/grano/zucche sulle file FARM_SOIL.
+                int placed = 0;
+                for (int dz = -7; dz <= 7 && placed < 34; dz++) for (int dx = -8; dx <= 8 && placed < 34; dx++) {
+                    int x = ax + dx, z = az + dz;
+                    if (x < 2 || x >= WORLD_X - 2 || z < 2 || z >= WORLD_Z - 2) continue;
+                    int ty = heightMap[mapIdx(x, z)];
+                    if (ty <= 0 || gridData[gridIdx(x, ty + 1, z)] != FARM_SOIL) continue;
+                    float h = hash3D(x, ty, z, seed + 1201u);
+                    if (h > 0.72f) continue;
+                    uint8_t v = (h < 0.30f) ? SP_CARROT : ((h < 0.45f) ? SP_CABBAGE :
+                                ((h < 0.60f) ? SP_WHEAT : SP_PUMPKIN));
+                    if (addSmallPropGround(v, x, z, seed + 1211u, 0.95f, true)) placed++;
+                }
+                static const uint8_t v[] = {SP_BUCKET,SP_TOOL,SP_FLOWER_POT,SP_SACK,SP_PRODUCE_CRATE,SP_FLOWER_YELLOW,SP_SEEDLING};
+                addSmallPropsNear(a, v, 7, 8, 6.0f, 11.0f, seed + 1221u);
+                break;
+            }
+            case ANCHOR_WELL: {
+                addSmallPropSurface(SP_BUCKET, ax + 3, az, a.baseY + 4, seed + 1301u);
+                addSmallPropSurface(SP_LANTERN, ax - 3, az, a.baseY + 4, seed + 1303u, 0.9f);
+                static const uint8_t v[] = {SP_JAR,SP_BUCKET,SP_FLOWER_PINK,SP_FLOWER_YELLOW,SP_STONES,SP_MOSS,SP_FLOWER_POT};
+                addSmallPropsNear(a, v, 7, 8, 7.0f, 12.0f, seed + 1311u);
+                break;
+            }
+            case ANCHOR_TENT: {
+                static const uint8_t v[] = {SP_LANTERN,SP_CANDLE,SP_BOOKS,SP_BOTTLE,SP_SACK,SP_TOOL,SP_FLOWER_POT,SP_ROPE,SP_BREAD};
+                addSmallPropsNear(a, v, 9, 10, 8.0f, 14.0f, seed + 1401u);
+                break;
+            }
+            case ANCHOR_OVEN: {
+                addSmallPropSurface(SP_JAR, ax + 4, az - 2, a.baseY + 3, seed + 1501u, 0.85f);
+                addSmallPropSurface(SP_BOTTLE, ax + 7, az - 3, a.baseY + 3, seed + 1503u, 0.85f);
+                addSmallPropSurface(SP_BREAD, ax + 6, az - 3, a.baseY + 3, seed + 1505u, 0.9f);
+                static const uint8_t v[] = {SP_TOOL,SP_BUCKET,SP_SACK,SP_PRODUCE_CRATE,SP_JAR,SP_BREAD,SP_ROPE};
+                addSmallPropsNear(a, v, 7, 8, 6.0f, 12.0f, seed + 1511u);
+                break;
+            }
+            case ANCHOR_SMALLPROPS: {
+                static const uint8_t v[] = {SP_BOOKS,SP_BOTTLE,SP_JAR,SP_CANDLE,SP_FLOWER_POT,SP_PRODUCE_CRATE,SP_POTION,SP_BREAD};
+                addSmallPropsNear(a, v, 8, 10, 5.0f, 11.0f, seed + 1601u);
+                break;
+            }
+            case ANCHOR_GATE: {
+                static const uint8_t v[] = {SP_LANTERN,SP_TORCH,SP_STONES,SP_FLOWER_RED,SP_FLOWER_YELLOW,SP_MOSS};
+                addSmallPropsNear(a, v, 6, 6, 7.0f, 13.0f, seed + 1701u);
+                break;
+            }
+            case ANCHOR_STATUE: case ANCHOR_ARCH: case ANCHOR_RUINS: {
+                static const uint8_t v[] = {SP_MOSS,SP_STONES,SP_TWIG,SP_LEAVES,SP_MUSHROOM,SP_FLOWER_PURPLE,SP_MOSS,SP_STONES,SP_LEAVES,SP_TWIG,SP_CANDLE,SP_LANTERN,SP_BOOKS,SP_BOTTLE,SP_JAR,SP_CRYSTAL_PURPLE};
+                addSmallPropsNear(a, v, 16, (a.kind == ANCHOR_RUINS) ? 24 : 12,
+                                  6.0f, (a.kind == ANCHOR_RUINS) ? 27.0f : 16.0f, seed + 1801u + a.kind * 101u);
+                break;
+            }
+            case ANCHOR_PORTAL: case ANCHOR_ALTAR: {
+                // Candele/cristalli/libri sulle piattaforme vere + anello a terra.
+                static const uint8_t surf[] = {SP_CANDLE,SP_CRYSTAL_PURPLE,SP_CRYSTAL_CYAN,SP_BOOKS,SP_POTION,SP_LANTERN};
+                int surfY = (a.kind == ANCHOR_PORTAL) ? a.baseY + 1 : a.baseY + 3;
+                float ringR = (a.kind == ANCHOR_PORTAL) ? 11.0f : 6.5f;
+                for (int i = 0; i < 12; i++) {
+                    float ang = (float)i * 0.5236f + hash3D(ax, i, az, seed + 1901u) * 0.25f;
+                    int x = ax + (int)roundf(cosf(ang) * ringR);
+                    int z = az + (int)roundf(sinf(ang) * ringR);
+                    addSmallPropSurface(surf[i % 6], x, z, surfY, seed + 1911u + (uint32_t)i * 19u, 0.92f);
+                }
+                static const uint8_t v[] = {SP_CRYSTAL_PURPLE,SP_CRYSTAL_CYAN,SP_MOSS,SP_STONES,SP_FLOWER_PURPLE,SP_MUSHROOM_GLOW,SP_MOSS,SP_STONES,SP_CRYSTAL_PURPLE,SP_CANDLE,SP_LANTERN};
+                addSmallPropsNear(a, v, 11, 14, 14.0f, 24.0f, seed + 1921u + a.kind * 101u);
+                break;
+            }
+            case ANCHOR_MINE: {
+                static const uint8_t v[] = {SP_LANTERN,SP_TORCH,SP_TOOL,SP_CRATE,SP_BARREL,SP_SACK,SP_CRYSTAL_CYAN,SP_BUCKET,SP_ROPE,SP_STONES};
+                addSmallPropsNear(a, v, 10, 10, 7.0f, 16.0f, seed + 2001u);
+                break;
+            }
+            case ANCHOR_LAKE: {
+                static const uint8_t v[] = {SP_REEDS,SP_STONES,SP_MOSS_STONE,SP_MOSS,SP_MUSHROOM,SP_FLOWER_PINK,SP_TWIG,SP_FERN};
+                addSmallPropsNear(a, v, 8, 14, 11.0f, 19.0f, seed + 2101u);
+                break;
+            }
+            default: break;
+        }
+    }
+
+    // --- Cluster vegetazione: sottobosco hero 1/8 oltre lo scatter ---
+    for (const ClusterSpot& c : gVegClusters) {
+        DetailAnchor a{ANCHOR_LAKE, c.x, c.z, 0};
+        static const uint8_t v[] = {SP_FERN,SP_GRASS_TALL,SP_BUSH,SP_BERRY_BUSH,SP_MUSHROOM,SP_MUSHROOM_GLOW,SP_FLOWER_PURPLE,SP_FLOWER_PINK,SP_LEAVES,SP_TWIG,SP_MOSS,SP_STONES,SP_SEEDLING,SP_CLOVER};
+        addSmallPropsNear(a, v, 14, 40, 4.0f, c.r - 3.0f, seed + 2201u, 1.05f);
+    }
+
+    // --- Ambiente per bioma + bordi percorso/acqua ---
+    for (int gz = 8; gz < WORLD_Z - 8; gz += 7) {
+        for (int gx = 8; gx < WORLD_X - 8; gx += 7) {
+            if ((int)gSmallProps.size() >= MAX_SMALL_PROP_INSTANCES) return;
+            int x = gx + (int)(hash3D(gx, 41, gz, seed + 2301u) * 7.0f);
+            int z = gz + (int)(hash3D(gx, 43, gz, seed + 2303u) * 7.0f);
+            size_t idx = mapIdx(x, z);
+            if (shapeMask[idx] < 0.84f || terrainTopBlock(x, z) != SLOPE) continue;
+            float roll = hash3D(x, 47, z, seed + 2307u);
+            float pick = hash3D(x, 53, z, seed + 2309u);
+            uint8_t biome = biomeMap[idx];
+            bool nearWater = false;
+            for (int dz = -6; dz <= 6 && !nearWater; dz += 3)
+                for (int dx = -6; dx <= 6; dx += 3) {
+                    int nx = x + dx, nz = z + dz;
+                    if (nx < 1 || nx >= WORLD_X - 1 || nz < 1 || nz >= WORLD_Z - 1) continue;
+                    int nh = heightMap[mapIdx(nx, nz)];
+                    if (nh > 0 && gridData[gridIdx(nx, nh + 1, nz)] == WATER) nearWater = true;
+                }
+            uint8_t v = SP_GRASS;
+            float chance = 0.10f;
+            if (nearWater) {
+                chance = 0.30f;
+                v = (pick < 0.42f) ? SP_REEDS : ((pick < 0.62f) ? SP_MOSS_STONE :
+                    ((pick < 0.80f) ? SP_MOSS : SP_FLOWER_PINK));
+            } else if (pathDistance[idx] > 23.0f && pathDistance[idx] < 44.0f && pick > 0.90f) {
+                chance = 0.16f;
+                v = (pick > 0.97f) ? SP_LANTERN : ((pick > 0.945f) ? SP_TORCH : SP_STONES);
+            } else if (biome == BIOME_FOREST) {
+                chance = 0.15f;
+                v = (pick < 0.22f) ? SP_FERN : ((pick < 0.38f) ? SP_MUSHROOM :
+                    ((pick < 0.50f) ? SP_TWIG : ((pick < 0.62f) ? SP_LEAVES :
+                    ((pick < 0.74f) ? SP_MOSS : ((pick < 0.86f) ? SP_BUSH : SP_MUSHROOM_GLOW)))));
+            } else if (biome == BIOME_CRYSTAL) {
+                chance = 0.13f;
+                v = (pick < 0.30f) ? SP_CRYSTAL_CYAN : ((pick < 0.48f) ? SP_CRYSTAL_PURPLE :
+                    ((pick < 0.68f) ? SP_STONES : ((pick < 0.84f) ? SP_MOSS_STONE : SP_MUSHROOM_GLOW)));
+            } else if (biome == BIOME_PORTAL) {
+                chance = 0.14f;
+                v = (pick < 0.28f) ? SP_CRYSTAL_PURPLE : ((pick < 0.46f) ? SP_FLOWER_PURPLE :
+                    ((pick < 0.54f) ? SP_CANDLE : ((pick < 0.78f) ? SP_MOSS : SP_MUSHROOM_GLOW)));
+            } else {
+                chance = 0.11f;
+                v = (pick < 0.16f) ? SP_FLOWER_RED : ((pick < 0.30f) ? SP_FLOWER_YELLOW :
+                    ((pick < 0.42f) ? SP_CLOVER : ((pick < 0.54f) ? SP_SEEDLING :
+                    ((pick < 0.68f) ? SP_GRASS : ((pick < 0.80f) ? SP_GRASS_TALL :
+                    ((pick < 0.88f) ? SP_DRY_GRASS : ((pick < 0.96f) ? SP_STONES : SP_BERRY_BUSH)))))));
+            }
+            if (roll > chance) continue;
+            addSmallPropGround(v, x, z, seed + 2311u, 1.0f, false, true);
+        }
+    }
+}
 
 // Colonna spezzata singola per cluster rovine
 static void placeBrokenColumn(int x, int z, int height, uint32_t seed) {
@@ -3317,8 +4296,91 @@ static void placeBrokenColumn(int x, int z, int height, uint32_t seed) {
             decoSet(x + dx, ty + y, z + dz, m);
         }
     }
+    // Basamento modanato, scanalature verticali, tamburo caduto accanto
+    for (int dz = -2; dz <= 2; dz++) for (int dx = -2; dx <= 2; dx++)
+        decoSet(x + dx, ty + 1, z + dz, ((dx + dz) & 1) ? STONE_WORN : STONE_LIGHT);
+    for (int y = 2; y <= height; y++) {
+        decoPaint(x, ty + y, z - 1, STONE_WORN);
+        if (y % 3 == 0) decoPaint(x - 1, ty + y, z - 1, MORTAR);
+    }
+    decoBox(x + 3, ty + 1, z + 1, x + 5, ty + 2, z + 2, STONE_WORN);
+    decoPaint(x + 4, ty + 2, z + 1, MOSS);
     if (height >= 8) placeVineStrand(x + 1, ty + height - 1, z, std::min(5, height - 3));
     circleOcc(x, z, 2, true);
+}
+
+
+// Rovine esplorabili: cortile con muri bassi rotti, scale, bracieri, cassa
+// tesoro e bocca dungeon. L'interno non e' scavato nella heightmap: viene
+// caricato come environment separato, cosi' niente buchi/collisioni strane.
+static void placeRuinDungeonEntrance(int cx, int cz, int baseY, uint32_t seed) {
+    int ex = cx, ez = cz + 21;
+    // Piattaforma/cortile leggibile e calpestabile attorno alla bocca.
+    for (int dz = -7; dz <= 7; dz++) for (int dx = -10; dx <= 10; dx++) {
+        int tx = ex + dx, tz = ez + dz;
+        if (tx < 2 || tx >= WORLD_X - 2 || tz < 2 || tz >= WORLD_Z - 2) continue;
+        if (pathMask[mapIdx(tx, tz)] > 0.01f) continue;
+        int ty = heightMap[mapIdx(tx, tz)];
+        if (ty <= 0 || abs(ty - baseY) > 4) continue;
+        uint8_t m = (hash3D(tx, 7, tz, seed) < 0.22f) ? MOSS :
+                    ((hash3D(tx, 8, tz, seed) < 0.5f) ? STONE_WORN : STONE_LIGHT);
+        decoSet(tx, ty + 1, tz, m);
+        occMark(tx, tz, false);
+    }
+    // Muri laterali rotti: stanze laterali aperte da esplorare, non corridoio unico.
+    for (int dz = -6; dz <= 6; dz++) {
+        if (abs(dz) < 3) continue; // varchi laterali
+        for (int side = -1; side <= 1; side += 2) {
+            int tx = ex + side * 10, tz = ez + dz;
+            int ty = heightMap[mapIdx(tx, tz)];
+            int h = 3 + (int)(hash3D(tx, 3, tz, seed) * 5.0f);
+            for (int y = 1; y <= h; y++)
+                decoSet(tx, ty + y, tz, (y == h || hash3D(tx, y, tz, seed) < 0.25f) ? MOSS : STONE_BRICK);
+            occMark(tx, tz, true);
+        }
+    }
+    // Scale che scendono verso la bocca nera/violacea sotto l'arco.
+    for (int step = 0; step < 6; step++) {
+        int tz = ez + 5 - step;
+        int ty = baseY + 2 - step / 2;
+        for (int dx = -4; dx <= 4; dx++) decoSet(ex + dx, ty, tz, (step % 2) ? STONE_WORN : STONE_LIGHT);
+    }
+    // Bocca dungeon: pannello scuro con nucleo viola, incorniciato.
+    for (int y = 1; y <= 10; y++) for (int dx = -4; dx <= 4; dx++) {
+        uint8_t m = (abs(dx) <= 2 && y >= 2 && y <= 8) ? PORTAL_CORE :
+                    ((abs(dx) == 4 || y == 10) ? STONE_LIGHT : ROCK_DARK);
+        decoSet(ex + dx, baseY + y, ez - 2, m);
+    }
+    for (int side = -1; side <= 1; side += 2) {
+        int px = ex + side * 6;
+        for (int y = 1; y <= 13; y++)
+            decoSet(px, baseY + y, ez - 2, (y % 4 == 0) ? MORTAR : STONE_BRICK);
+        decoBox(px - 1, baseY + 13, ez - 3, px + 1, baseY + 14, ez - 1, STONE_LIGHT);
+        decoPaint(px, baseY + 8, ez - 1, MOSS);
+        occMark(px, ez - 2, true);
+    }
+    decoBox(ex - 7, baseY + 14, ez - 3, ex + 7, baseY + 15, ez - 1, STONE_BRICK);
+    decoBox(ex - 5, baseY + 16, ez - 2, ex + 5, baseY + 16, ez - 2, MOSS);
+    // Bracieri e torciere ai lati delle scale.
+    for (int side = -1; side <= 1; side += 2) {
+        int bx = ex + side * 7, bz = ez + 4;
+        int by = heightMap[mapIdx(bx, bz)] + 1;
+        decoBox(bx - 1, by + 1, bz - 1, bx + 1, by + 2, bz + 1, IRON);
+        decoSet(bx, by + 3, bz, EMBER); decoSet(bx, by + 4, bz, LANTERN);
+        addLight(Vector3{(bx + 0.5f) * CUBE_SIZE, (by + 4) * CUBE_SIZE, (bz + 0.5f) * CUBE_SIZE},
+                 Color{255, 178, 92, 255}, 4.2f, 1.15f, LIGHT_LANTERN, hash3D(bx, 0, bz, seed) * 6.0f, 2.0f);
+        occMark(bx, bz, true);
+    }
+    addLight(Vector3{(ex + 0.5f) * CUBE_SIZE, (baseY + 6) * CUBE_SIZE, (ez - 1) * CUBE_SIZE},
+             Color{176, 112, 255, 255}, 5.0f, 1.2f, LIGHT_PORTAL, 1.0f, 1.0f);
+    // Cassa tesoro laterale (loot placeholder di superficie).
+    int tx = ex - 8, tz = ez - 4, ty = heightMap[mapIdx(tx, tz)] + 1;
+    decoBox(tx, ty + 1, tz, tx + 3, ty + 2, tz + 2, WOOD_DARK);
+    decoBox(tx, ty + 3, tz, tx + 3, ty + 3, tz + 2, WOOD);
+    decoSet(tx + 1, ty + 2, tz + 2, BRASS); decoSet(tx + 2, ty + 2, tz + 2, BRASS);
+    occMark(tx + 1, tz + 1, true);
+    gDungeonEntrances.push_back(DungeonEntrance{(float)ex, (float)(ez + 3), baseY, 0});
+    addDetailAnchor(ANCHOR_RUINS, (float)ex, (float)ez, baseY);
 }
 
 // Cluster rovine v3: punto riconoscibile con MOLTE rovine insieme:
@@ -3326,6 +4388,7 @@ static void placeBrokenColumn(int x, int z, int height, uint32_t seed) {
 // cristalli, torce, massi, rampicanti. Non sparse a caso sulla mappa.
 static void placeRuinCluster(int cx, int cz, int baseY, uint32_t seed, Rng& rng) {
     gRuinClusters.push_back(ClusterSpot{ (float)cx, (float)cz, 34.0f });
+    addDetailAnchor(ANCHOR_RUINS, (float)cx, (float)cz, baseY);
     // pavimento in pietra irregolare sotto il cluster
     for (int dz = -24; dz <= 24; dz++) for (int dx = -24; dx <= 24; dx++) {
         float d = hypotf((float)dx, (float)dz);
@@ -3342,6 +4405,7 @@ static void placeRuinCluster(int cx, int cz, int baseY, uint32_t seed, Rng& rng)
         occMark(tx, tz, false);
     }
     placeRuins(cx, cz, baseY, seed);
+    placeRuinDungeonEntrance(cx, cz, baseY, seed + 71u);
     // colonne spezzate attorno, altezze diverse
     const int colOff[6][2] = { {-19,-11}, {18,-13}, {-16,14}, {20,11}, {-6,-20}, {7,19} };
     for (int i = 0; i < 6; i++) {
@@ -3377,6 +4441,122 @@ static void placeRuinCluster(int cx, int cz, int baseY, uint32_t seed, Rng& rng)
             placeTorchPost(tx, tz, heightMap[mapIdx(tx, tz)], (i % 2) == 0);
     }
     decoStats.ruinClusters++;
+}
+
+
+// Ingressi superficie per dungeon-bioma separati. Strutture leggibili e
+// coerenti col luogo; l'interno non occupa la heightmap di superficie.
+static bool findBiomeEntranceSite(Vector2 anchor, int kind, int& outX, int& outZ, int& outBase) {
+    int bestScore = 1000000000;
+    for (int dz = -96; dz <= 96; dz += 4) for (int dx = -96; dx <= 96; dx += 4) {
+        int cx = (int)anchor.x + dx, cz = (int)anchor.y + dz;
+        if (cx < 24 || cx >= WORLD_X - 24 || cz < 24 || cz >= WORLD_Z - 24) continue;
+        size_t idx = mapIdx(cx, cz);
+        if (shapeMask[idx] < 0.82f || terrainTopBlock(cx, cz) != SLOPE) continue;
+        if (pathMask[idx] > 0.02f || pathDistance[idx] < 24.0f) continue;
+        bool farEntrance = true;
+        for (const DungeonEntrance& e : gDungeonEntrances)
+            if (hypotf((float)cx - e.x, (float)cz - e.z) < 72.0f) farEntrance = false;
+        if (!farEntrance) continue;
+        int base = heightMap[idx], minH = base, maxH = base, occupied = 0, bad = 0;
+        for (int oz = -9; oz <= 9; oz += 3) for (int ox = -11; ox <= 11; ox += 3) {
+            int tx = cx + ox, tz = cz + oz; size_t ti = mapIdx(tx, tz);
+            if (shapeMask[ti] < 0.72f || terrainTopBlock(tx, tz) != SLOPE || pathMask[ti] > 0.03f) bad++;
+            if (decoOccupancy[ti]) occupied++;
+            minH = std::min(minH, heightMap[ti]); maxH = std::max(maxH, heightMap[ti]);
+        }
+        if (bad > 5 || maxH - minH > 10) continue;
+        int score = (int)hypotf((float)dx, (float)dz) * 3 + occupied * 9 + (maxH - minH) * 5;
+        if (kind == 1 && biomeMap[idx] != BIOME_FOREST) score += 180;
+        if (kind == 3 && biomeMap[idx] != BIOME_PORTAL) score += 120;
+        if (score < bestScore) { bestScore = score; outX = cx; outZ = cz; outBase = base; }
+    }
+    return bestScore < 1000000000;
+}
+static void placeBiomeDungeonEntrance(int cx, int cz, int baseY, int kind, uint32_t seed) {
+    uint8_t floorA = kind==1?GRASS:(kind==2?ROCK:STONE_LIGHT);
+    uint8_t floorB = kind==1?MOSS:(kind==2?STONE_WORN:PLASTER);
+    uint8_t pillar = kind==1?BARK:(kind==2?ROCK_DARK:STONE_BRICK);
+    uint8_t trim = kind==1?LEAVES_LIGHT:(kind==2?SNOW:CLOTH_BLUE);
+    uint8_t core = kind==1?MUSHROOM_GLOW:(kind==2?WINDOW_AMBER:WINDOW_CORE);
+    // Piattaforma ellittica calpestabile, con bordo materiale del bioma.
+    for (int dz = -8; dz <= 8; dz++) for (int dx = -12; dx <= 12; dx++) {
+        float e = (dx/12.0f)*(dx/12.0f) + (dz/8.0f)*(dz/8.0f);
+        if (e > 1.0f) continue;
+        int tx = cx + dx, tz = cz + dz;
+        if (pathMask[mapIdx(tx,tz)] > 0.02f) continue;
+        int ty = heightMap[mapIdx(tx,tz)];
+        if (ty <= 0 || abs(ty-baseY) > 6) continue;
+        uint8_t m = e > 0.78f ? trim : ((hash3D(tx,4,tz,seed)<0.28f)?floorB:floorA);
+        if (kind==3 && e>0.90f) m=CLOUD;
+        decoSet(tx, ty+1, tz, m); occMark(tx,tz,false);
+    }
+    // Arco/portale verticale incassato, nucleo luminoso a gradiente.
+    for (int y=1;y<=11;y++) for (int dx=-4;dx<=4;dx++) {
+        uint8_t m = (abs(dx)<=2 && y>=2 && y<=9) ? core :
+                    ((abs(dx)==4||y==11)?trim:pillar);
+        if (kind==3 && abs(dx)<=1 && y>=4 && y<=8) m=PORTAL_CORE;
+        if (kind==1 && abs(dx)<=1 && y>=4 && y<=8) m=CRYSTAL_CYAN;
+        decoSet(cx+dx, baseY+y, cz-3, m);
+    }
+    for (int side=-1;side<=1;side+=2) {
+        int px=cx+side*6;
+        for (int y=1;y<=14;y++) for (int dz=-1;dz<=1;dz++) for (int dx=-1;dx<=1;dx++) {
+            uint8_t m=pillar;
+            if (kind==2 && y%5==0) m=ORE;
+            if (kind==3 && y%4==0) m=STONE_LIGHT;
+            if (kind==1 && y>10 && abs(dx)+abs(dz)<2) m=LEAVES;
+            decoSet(px+dx,baseY+y,cz-3+dz,m);
+        }
+        decoBox(px-2,baseY+14,cz-5,px+2,baseY+15,cz-1,trim);
+        if (kind==3) { // cuspide castello
+            decoBox(px-1,baseY+16,cz-4,px+1,baseY+17,cz-2,CLOTH_BLUE);
+            decoSet(px,baseY+18,cz-3,BRASS);
+        }
+        if (kind==1) for(int dz=-2;dz<=2;dz++)for(int dx=-2;dx<=2;dx++)
+            if(abs(dx)+abs(dz)<4) decoSet(px+dx,baseY+16,cz-3+dz,(dx+dz)%2?LEAVES:LEAVES_LIGHT);
+        if (kind==2) decoBox(px-1,baseY+16,cz-4,px+1,baseY+16,cz-2,SNOW);
+        occMark(px,cz-3,true);
+        // Lanterne calde ai lati del passaggio.
+        int bx=cx+side*8,bz=cz+3,by=heightMap[mapIdx(bx,bz)]+1;
+        decoBox(bx,by+1,bz,bx,by+4,bz,WOOD_DARK);
+        decoSet(bx,by+5,bz,LANTERN); decoSet(bx,by+6,bz,kind==3?BRASS:IRON);
+        addLight(Vector3{(bx+0.5f)*CUBE_SIZE,(by+5)*CUBE_SIZE,(bz+0.5f)*CUBE_SIZE},
+                 Color{255,184,96,255},4.4f,1.1f,LIGHT_LANTERN,hash3D(bx,0,bz,seed)*6.0f,0.0f);
+        occMark(bx,bz,true);
+    }
+    decoBox(cx-7,baseY+14,cz-4,cx+7,baseY+15,cz-2,kind==1?WOOD_DARK:(kind==2?ROCK:STONE_LIGHT));
+    if (kind==1) {
+        for(int dx=-8;dx<=8;dx+=2) decoSet(cx+dx,baseY+16,cz-3,(dx%4==0)?FLOWER_PINK:LEAVES_LIGHT);
+        for(int side=-1;side<=1;side+=2) {
+            decoSet(cx+side*10,baseY+2,cz+1,MUSHROOM_GLOW);
+            decoSet(cx+side*10,baseY+3,cz+1,FLOWER_PURPLE);
+        }
+    } else if (kind==2) {
+        for(int dx=-7;dx<=7;dx+=3) decoSet(cx+dx,baseY+16,cz-3,SNOW);
+        decoBox(cx-10,baseY+1,cz+2,cx-8,baseY+3,cz+4,ORE);
+        decoBox(cx+8,baseY+1,cz+2,cx+10,baseY+2,cz+4,ROCK);
+    } else {
+        for(int dx=-6;dx<=6;dx+=3) { decoSet(cx+dx,baseY+16,cz-3,WINDOW_AMBER); }
+        for(int side=-1;side<=1;side+=2) {
+            decoBox(cx+side*10-1,baseY+1,cz+2,cx+side*10+1,baseY+2,cz+4,CLOUD);
+            decoSet(cx+side*10,baseY+3,cz+3,CLOUD);
+        }
+    }
+    Color lc = kind==1?Color{112,240,196,255}:(kind==2?Color{255,166,76,255}:Color{255,224,150,255});
+    addLight(Vector3{(cx+0.5f)*CUBE_SIZE,(baseY+7)*CUBE_SIZE,(cz-1)*CUBE_SIZE},
+             lc,5.4f,1.2f,kind==3?LIGHT_WINDOW:LIGHT_PORTAL,1.0f,0.0f);
+    gDungeonEntrances.push_back(DungeonEntrance{(float)cx,(float)(cz+4),baseY,kind});
+    printf("BIOME_DUNGEON_ENTRANCE kind=%d at=%d,%d base=%d\n",kind,cx,cz,baseY);
+}
+static void placeBiomeDungeonEntrances(uint32_t seed, Vector2 start) {
+    int x=0,z=0,base=0;
+    Vector2 forestAnchor = gVegClusters.empty() ? start : Vector2{gVegClusters[0].x,gVegClusters[0].z};
+    if (findBiomeEntranceSite(forestAnchor,1,x,z,base)) placeBiomeDungeonEntrance(x,z,base,1,seed+1001u);
+    Vector2 mountainAnchor = mountainCaves.empty() ? start : mountainCaves[0].entrance;
+    if (findBiomeEntranceSite(mountainAnchor,2,x,z,base)) placeBiomeDungeonEntrance(x,z,base,2,seed+2001u);
+    Vector2 celestialAnchor = gPortalSiteOk ? gPortalSite : start;
+    if (findBiomeEntranceSite(celestialAnchor,3,x,z,base)) placeBiomeDungeonEntrance(x,z,base,3,seed+3001u);
 }
 
 // Cluster vegetazione alta fittissima v3: boschetti densi con alberi alti,
@@ -3512,6 +4692,11 @@ static void generateDecorations(uint32_t seed, Vector2 start) {
     gRuinClusters.clear();
     gBridgeSpots.clear();
     gLakeSpots.clear();
+    gDetailAnchors.clear();
+    gDungeonEntrances.clear();
+    gHutSpotOk=gStallSpotOk=gWellSpotOk=gTentSpotOk=false;
+    gOvenSpotOk=gStatueSpotOk=gArchSpotOk=gAltarSpotOk=gMineSpotOk=false;
+    gGardenSpotOk=gDetailVillageSpotOk=false;
     decoOccupancy.assign((size_t)WORLD_X * WORLD_Z, 0);
     decoBlocked.assign((size_t)WORLD_X * WORLD_Z, 0);
     Rng rng = { seed ? (seed ^ 0xdec0421u) : 53u };
@@ -3623,9 +4808,12 @@ static void generateDecorations(uint32_t seed, Vector2 start) {
 
     // 6b) CLUSTER VEGETAZIONE ALTA FITTISSIMA v3
     placeDenseVegetationClusters(seed, start, rng);
+    placeBiomeDungeonEntrances(seed, start);
     // 7) DECORAZIONI SPARSE: alberi, cespugli, erba, fiori, rocce, cristalli, viti
     scatterNature(seed, start, rng);
     generateScatter(seed);
+    generateSmallProps(seed);
+    if (gHutSpotOk) { gDetailVillageSpot = gHutSpot; gDetailVillageSpotOk = true; }
 }
 
 // ----------------------------------------------------------------------------
@@ -3784,7 +4972,11 @@ static void writeWorldReport(uint32_t seed) {
     emit("landmark: %d (capanne %d, bancarelle %d, portali %d, altari %d, rovine %d, miniere %d)\n", decoStats.landmarks, decoStats.huts, decoStats.stalls, decoStats.portals, decoStats.altars, decoStats.ruins, decoStats.mines);
     emit("acqua: %d laghi, %d cascate, ponti veri: %d, cluster vegetazione: %d, cluster rovine: %d\n", decoStats.waterPools, decoStats.waterfalls, decoStats.bridges, decoStats.vegClusters, decoStats.ruinClusters);
     emit("voxel decorativi statici: %d / %d\n", decoStats.voxels, MAX_STATIC_DECORATION_VOXELS);
+    emit("prop piccoli 1/8 contestuali: %d (budget %d), scatter 1/8: %d, ancore dettaglio: %d\n", decoStats.smallProps18, MAX_SMALL_PROP_INSTANCES, (int)gScatter.size(), (int)gDetailAnchors.size());
     emit("luci finte: %d (max %d nello shader)  particelle max: %d\n", (int)lightSources.size(), MAX_FAKE_LIGHTS, MAX_PARTICLES);
+    emit("ingressi dungeon istanziati: %d\n", (int)gDungeonEntrances.size());
+    for (int k=0;k<4;k++){int n=0;for(auto&e:gDungeonEntrances)if(e.kind==k)n++;
+        emit("ingresso dungeon %s: %d\n", dungeonKindName(k), n);}
     emit("\n");
     if (f) fclose(f);
 }
@@ -4095,6 +5287,120 @@ static float vertexAO(int x, int y, int z, const FaceDef& F, const float* v) {
     return AO_CURVE[level];
 }
 
+// ----------------------------------------------------------------------------
+// Prop complesse in micro-voxel 1/4 (griglia 4x per asse rispetto al terreno)
+// ----------------------------------------------------------------------------
+// Ogni voxel prop complesso viene ricreato come 4x4x4 micro-voxel con:
+//  - smusso (bevel) di 1 micro-voxel su spigoli e angoli esposti: le
+//    silhouette diventano ottagonali/gradinate invece che a cubo pieno;
+//  - erosione superficiale a chiazze 2x2 micro per materiale (pietra,
+//    legno consumato, intonaco, tegole...): rilievo vero, non solo colore;
+//  - scanalature orizzontali di giunto ogni 2 voxel su legno/pietra/
+//    intonaco: linee d'ombra geometriche;
+//  - AO per-vertice calcolata sulla griglia micro: profondita' negli
+//    incavi, sotto le gronde e tra le travi.
+// Le facce micro vengono fuse con greedy meshing 2D (stesso colore+AO):
+// le pareti piane tornano rettangoli grandi, il budget vertici resta sotto
+// controllo e niente shimmering (pattern deterministici, nessuna variazione
+// per frame). Foglie, erba, acqua e terreno restano alla griglia piena:
+// sono gia' leggibili e costerebbero troppo in micro-voxel.
+constexpr int MICRO_DIV = 4; // micro-voxel per lato di un voxel terreno
+static long gMicroDrawnQuads = 0;
+static long gMicroDrawnVertices = 0;
+static int gMicroMaxChunkQuads = 0;
+
+static inline bool isMicroPropId(uint8_t id) {
+    switch (id) {
+        case WOOD: case WOOD_DARK: case WOOD_LIGHT: case WOOD_WEATHERED: case BARK:
+        case STONE_BRICK: case STONE_LIGHT: case STONE_WORN: case MORTAR:
+        case ROCK: case ROCK_DARK: case CLIFF: case MOSS:
+        case ROOF_RED: case ROOF_DARK: case TILE_LIGHT: case TILE_DARK: case CLAY:
+        case PLASTER: case PLASTER_WORN:
+        case FABRIC_RED: case FABRIC_WHITE: case CLOTH_BLUE: case FABRIC_GREEN:
+        case FABRIC_PURPLE: case HAY: case LEATHER: case ROPE:
+        case METAL_DARK: case IRON: case BRASS: case ORE: case ASH:
+        case LANTERN: case WINDOW_GLOW: case WINDOW_AMBER: case WINDOW_CORE:
+        case GLASS: case EMBER:
+        case CRYSTAL_CYAN: case CRYSTAL_PURPLE: case CRYSTAL_BLUE:
+        case PORTAL: case PORTAL_CORE:
+        case PRODUCE_RED: case PRODUCE_YELLOW:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Probabilita' di erosione superficiale per materiale (0 = liscio)
+static inline float microErosion(uint8_t id) {
+    switch (id) {
+        case ROCK: case ROCK_DARK: case CLIFF: case STONE_WORN: case ASH: return 0.16f;
+        case STONE_BRICK: case STONE_LIGHT: case MORTAR: case MOSS: return 0.10f;
+        case PLASTER_WORN: case CLAY: case TILE_DARK: return 0.09f;
+        case WOOD_WEATHERED: case BARK: case ROOF_DARK: return 0.08f;
+        case WOOD: case WOOD_DARK: case ROOF_RED: case TILE_LIGHT: case PLASTER: return 0.045f;
+        case FABRIC_RED: case FABRIC_WHITE: case CLOTH_BLUE: case FABRIC_GREEN:
+        case FABRIC_PURPLE: case HAY: case LEATHER: return 0.04f;
+        case CRYSTAL_CYAN: case CRYSTAL_PURPLE: case CRYSTAL_BLUE: case ORE: return 0.06f;
+        default: return 0.0f; // metallo, vetro, emissivi: superfici lisce
+    }
+}
+
+// Maschera direzioni esposte del voxel padre (bit d = FACES[d] verso aria)
+static inline int microExposedMask(int x, int y, int z) {
+    int mask = 0;
+    for (int d = 0; d < 6; d++) {
+        int nx = x + FACES[d].dx, ny = y + FACES[d].dy, nz = z + FACES[d].dz;
+        if (!inWorld(nx, ny, nz)) { mask |= (1 << d); continue; }
+        uint8_t nid = gridData[gridIdx(nx, ny, nz)];
+        if (nid == AIR || nid == GRASS_TUFT || nid == WATER || nid == WATER_DEEP || nid == WATER_FOAM)
+            mask |= (1 << d);
+    }
+    return mask;
+}
+
+// La cella micro (lx,ly,lz in 0..3) del voxel padre e' solida?
+static bool microCellSolid(int px, int py, int pz, uint8_t id, int exposed,
+                           int lx, int ly, int lz) {
+    // Estremi verso facce esposte: 2+ = spigolo/angolo -> smusso
+    bool ex = (lx == 0 && (exposed & (1 << 1))) || (lx == 3 && (exposed & (1 << 0)));
+    bool ey = (ly == 0 && (exposed & (1 << 3))) || (ly == 3 && (exposed & (1 << 2)));
+    bool ez = (lz == 0 && (exposed & (1 << 5))) || (lz == 3 && (exposed & (1 << 4)));
+    int extremes = (ex ? 1 : 0) + (ey ? 1 : 0) + (ez ? 1 : 0);
+    if (extremes >= 2) return false; // bevel 1 micro-voxel
+    if (extremes == 1) {
+        int mx = px * MICRO_DIV + lx, my = py * MICRO_DIV + ly, mz = pz * MICRO_DIV + lz;
+        // Scanalatura di giunto orizzontale sulle facce laterali
+        if ((ex || ez) && (my % 8 == 0) &&
+            (id == WOOD || id == WOOD_DARK || id == WOOD_LIGHT || id == WOOD_WEATHERED ||
+             id == STONE_BRICK || id == STONE_LIGHT || id == STONE_WORN ||
+             id == MORTAR))
+            return false;
+        // Erosione a chiazze: mai sulla faccia inferiore (niente prop sospese)
+        float ero = microErosion(id);
+        if (ero > 0.0f && !(ly == 0 && (exposed & (1 << 3)))) {
+            float patch = hash3D(mx / 2, my / 2, mz / 2, gWorldSeed ^ 0x6d696372u ^ (uint32_t)id);
+            if (patch < ero)
+                return false;
+        }
+    }
+    return true;
+}
+
+// Occupanza micro globale (coordinate micro): terreno/foglie = pieno,
+// aria/acqua = vuoto, prop micro = regola bevel/erosione del padre.
+static bool microSolidGlobal(int mx, int my, int mz) {
+    int px = (mx >= 0) ? mx / MICRO_DIV : -1;
+    int py = (my >= 0) ? my / MICRO_DIV : -1;
+    int pz = (mz >= 0) ? mz / MICRO_DIV : -1;
+    if (!inWorld(px, py, pz)) return false;
+    uint8_t id = gridData[gridIdx(px, py, pz)];
+    if (id == AIR || id == GRASS_TUFT || id == WATER || id == WATER_DEEP || id == WATER_FOAM)
+        return false;
+    if (!isMicroPropId(id)) return true;
+    return microCellSolid(px, py, pz, id, microExposedMask(px, py, pz),
+                          mx - px * MICRO_DIV, my - py * MICRO_DIV, mz - pz * MICRO_DIV);
+}
+
 // Costruisce (o ricostruisce) la mesh di un chunk con GREEDY MESHING:
 // facce coplanari dello stesso colore vengono fuse in rettangoli grandi.
 // Prima ogni voxel esposto era una faccia singola da pochi pixel: milioni
@@ -4108,6 +5414,11 @@ static void buildChunkMesh(int cx, int cz) {
         chunk.mesh = Mesh{ 0 };
         chunk.hasMesh = false;
     }
+    for (Mesh& mm : chunk.microMeshes) UnloadMesh(mm);
+    chunk.microMeshes.clear();
+    chunk.microVertexCount = 0;
+    chunk.microQuadCount = 0;
+    chunk.microRawFaces = 0;
 
     std::vector<float> verts, norms;
     std::vector<unsigned char> cols;
@@ -4131,7 +5442,29 @@ static void buildChunkMesh(int cx, int cz) {
         unsigned char g = (unsigned char)std::clamp(base.g * shade, 0.0f, 255.0f);
         unsigned char b = (unsigned char)std::clamp(base.b * shade, 0.0f, 255.0f);
         bool foliage = (id==LEAVES||id==LEAVES_DARK||id==LEAVES_LIGHT||id==LEAVES_PINK||id==LEAVES_PINK_LIGHT||id==LEAVES_PINK_DARK||id==VINE||id==CROP);
-        unsigned char a = emissive ? 200 : ((id == GLASS) ? 175 : ((id == WATER || id == WATER_DEEP) ? 140 : ((id == WATER_FOAM) ? 150 : ((id == VOID_PEAK || id == VOID_ROCK) ? 80 : (foliage ? 230 : 255)))));
+        // Alpha = codice materiale per lo shader (output resta opaco):
+        // 250 legno, 246 pietra, 242 tegole, 238 tessuto, 234 metallo,
+        // 230 foglie, 226 corda/cuoio, 222 intonaco, 200 emissivo,
+        // 175 vetro, 140 acqua, 80 void, 255 terreno/default.
+        unsigned char a = 255;
+        if (id == WINDOW_CORE) a = 186;
+        else if (id == WINDOW_AMBER || id == WINDOW_GLOW) a = 192;
+        else if (id == PORTAL_CORE) a = 198;
+        else if (id == PORTAL) a = 202;
+        else if (id == LANTERN || id == EMBER || id == LAVA) a = 208;
+        else if (emissive) a = 200;
+        else if (id == GLASS) a = 175;
+        else if (id == WATER || id == WATER_DEEP) a = 140;
+        else if (id == WATER_FOAM) a = 150;
+        else if (id == VOID_PEAK || id == VOID_ROCK) a = 80;
+        else if (foliage) a = 230;
+        else if (id==WOOD||id==WOOD_DARK||id==WOOD_LIGHT||id==WOOD_WEATHERED||id==BARK) a = 250;
+        else if (id==ROCK||id==ROCK_DARK||id==STONE_BRICK||id==STONE_LIGHT||id==STONE_WORN||id==MORTAR||id==ORE||id==ASH) a = 246;
+        else if (id==ROOF_RED||id==ROOF_DARK||id==TILE_LIGHT||id==TILE_DARK||id==CLAY) a = 242;
+        else if (id==FABRIC_RED||id==FABRIC_WHITE||id==CLOTH_BLUE||id==FABRIC_GREEN||id==FABRIC_PURPLE||id==HAY) a = 238;
+        else if (id==METAL_DARK||id==IRON||id==BRASS) a = 234;
+        else if (id==ROPE||id==LEATHER) a = 226;
+        else if (id==PLASTER||id==PLASTER_WORN) a = 222;
         return ((uint32_t)r << 24) | ((uint32_t)g << 16) | ((uint32_t)b << 8) | a;
     };
 
@@ -4160,6 +5493,7 @@ static void buildChunkMesh(int cx, int cz) {
                     uint8_t vid = gridData[gridIdx(x, y, z)];
                     if (vid == AIR) continue;
                     if (vid == GRASS_TUFT) continue; // ciuffi 1 voxel = confetti scintillanti
+                    if (isMicroPropId(vid)) continue; // prop complesse: mesh micro-voxel 1/4 sotto
                     {
                         int nx3 = x + F.dx, ny3 = y + F.dy, nz3 = z + F.dz;
                         if (inWorld(nx3, ny3, nz3)) {
@@ -4226,6 +5560,171 @@ static void buildChunkMesh(int cx, int cz) {
         }
     }
 
+    // --- Prop complesse micro-voxel 1/4: facce esposte + greedy 2D ---
+    {
+        struct MicroFace { int axis, dir, plane, u, v; uint64_t key; };
+        std::vector<MicroFace> mfaces;
+        const float AO_CURVE_M[4] = { 0.55f, 0.72f, 0.88f, 1.0f };
+        (void)AO_CURVE_M;
+        for (int pz = z0; pz < z0 + CHUNK_SIZE; pz++)
+        for (int px = x0; px < x0 + CHUNK_SIZE; px++)
+        for (int py = 0; py < WORLD_Y; py++) {
+            uint8_t id = gridData[gridIdx(px, py, pz)];
+            if (!isMicroPropId(id)) continue;
+            int exposed = microExposedMask(px, py, pz);
+            if (exposed == 0) continue; // voxel prop sepolto: nessuna faccia
+            uint32_t colorKey[6] = {0,0,0,0,0,0};
+            bool colorDone[6] = {false,false,false,false,false,false};
+            for (int lz = 0; lz < MICRO_DIV; lz++)
+            for (int ly = 0; ly < MICRO_DIV; ly++)
+            for (int lx = 0; lx < MICRO_DIV; lx++) {
+                if (!microCellSolid(px, py, pz, id, exposed, lx, ly, lz)) continue;
+                int mx = px * MICRO_DIV + lx, my = py * MICRO_DIV + ly, mz = pz * MICRO_DIV + lz;
+                for (int d = 0; d < 6; d++) {
+                    const FaceDef& F = FACES[d];
+                    if (microSolidGlobal(mx + F.dx, my + F.dy, mz + F.dz)) continue;
+                    if (!colorDone[d]) { colorKey[d] = faceColorKey(px, py, pz, F); colorDone[d] = true; }
+                    // AO per-vertice sulla griglia micro
+                    int aoPacked = 0;
+                    int fx = mx + F.dx, fy = my + F.dy, fz = mz + F.dz;
+                    for (int k = 0; k < 4; k++) {
+                        const float* vv = F.v[k];
+                        int sx = (vv[0] > 0.5f) ? 1 : -1;
+                        int sy = (vv[1] > 0.5f) ? 1 : -1;
+                        int sz = (vv[2] > 0.5f) ? 1 : -1;
+                        int s1, s2, corner;
+                        if (F.dx != 0) {
+                            s1 = microSolidGlobal(fx, fy + sy, fz) ? 1 : 0;
+                            s2 = microSolidGlobal(fx, fy, fz + sz) ? 1 : 0;
+                            corner = microSolidGlobal(fx, fy + sy, fz + sz) ? 1 : 0;
+                        } else if (F.dy != 0) {
+                            s1 = microSolidGlobal(fx + sx, fy, fz) ? 1 : 0;
+                            s2 = microSolidGlobal(fx, fy, fz + sz) ? 1 : 0;
+                            corner = microSolidGlobal(fx + sx, fy, fz + sz) ? 1 : 0;
+                        } else {
+                            s1 = microSolidGlobal(fx + sx, fy, fz) ? 1 : 0;
+                            s2 = microSolidGlobal(fx, fy + sy, fz) ? 1 : 0;
+                            corner = microSolidGlobal(fx + sx, fy + sy, fz) ? 1 : 0;
+                        }
+                        int level = (s1 && s2) ? 0 : (3 - (s1 + s2 + corner));
+                        if (level == 2) level = 1;
+                        aoPacked |= (level << (k * 2));
+                    }
+                    int axis = (F.dx != 0) ? 0 : ((F.dy != 0) ? 1 : 2);
+                    MicroFace mf;
+                    mf.axis = axis; mf.dir = d;
+                    if (axis == 0)      { mf.plane = mx; mf.u = mz; mf.v = my; }
+                    else if (axis == 1) { mf.plane = my; mf.u = mx; mf.v = mz; }
+                    else                { mf.plane = mz; mf.u = mx; mf.v = my; }
+                    mf.key = ((uint64_t)colorKey[d] << 16) | (uint64_t)(uint16_t)aoPacked;
+                    mfaces.push_back(mf);
+                }
+            }
+        }
+        chunk.microRawFaces = (int)mfaces.size();
+        std::sort(mfaces.begin(), mfaces.end(), [](const MicroFace& a, const MicroFace& b) {
+            if (a.axis != b.axis) return a.axis < b.axis;
+            if (a.dir != b.dir) return a.dir < b.dir;
+            if (a.plane != b.plane) return a.plane < b.plane;
+            if (a.v != b.v) return a.v < b.v;
+            return a.u < b.u;
+        });
+
+        std::vector<float> mv, mn;
+        std::vector<unsigned char> mc;
+        std::vector<unsigned short> mi;
+        auto flushMicro = [&]() {
+            if (mv.empty()) return;
+            Mesh m = { 0 };
+            m.vertexCount = (int)(mv.size() / 3);
+            m.triangleCount = (int)(mi.size() / 3);
+            m.vertices = (float*)MemAlloc(mv.size() * sizeof(float));
+            memcpy(m.vertices, mv.data(), mv.size() * sizeof(float));
+            m.normals = (float*)MemAlloc(mn.size() * sizeof(float));
+            memcpy(m.normals, mn.data(), mn.size() * sizeof(float));
+            m.colors = (unsigned char*)MemAlloc(mc.size() * sizeof(unsigned char));
+            memcpy(m.colors, mc.data(), mc.size() * sizeof(unsigned char));
+            m.indices = (unsigned short*)MemAlloc(mi.size() * sizeof(unsigned short));
+            memcpy(m.indices, mi.data(), mi.size() * sizeof(unsigned short));
+            UploadMesh(&m, false);
+            chunk.microMeshes.push_back(m);
+            chunk.microVertexCount += m.vertexCount;
+            mv.clear(); mn.clear(); mc.clear(); mi.clear();
+        };
+
+        const float MS = CUBE_SIZE / (float)MICRO_DIV;
+        size_t gi = 0;
+        while (gi < mfaces.size()) {
+            size_t gj = gi;
+            while (gj < mfaces.size() && mfaces[gj].axis == mfaces[gi].axis &&
+                   mfaces[gj].dir == mfaces[gi].dir && mfaces[gj].plane == mfaces[gi].plane) gj++;
+            std::unordered_map<int64_t, uint64_t> plane;
+            plane.reserve((gj - gi) * 2);
+            for (size_t i = gi; i < gj; i++)
+                plane[((int64_t)(mfaces[i].v + 4096) << 32) | (uint32_t)(mfaces[i].u + 4096)] = mfaces[i].key;
+            const FaceDef& F = FACES[mfaces[gi].dir];
+            int axis = mfaces[gi].axis;
+            int uComp = (axis == 0) ? 2 : 0;
+            int vComp = (axis == 1) ? 2 : 1;
+            for (size_t i = gi; i < gj; i++) {
+                int u = mfaces[i].u, v = mfaces[i].v;
+                auto it = plane.find(((int64_t)(v + 4096) << 32) | (uint32_t)(u + 4096));
+                if (it == plane.end()) continue;
+                uint64_t key = it->second;
+                int w = 1;
+                while (true) {
+                    auto it2 = plane.find(((int64_t)(v + 4096) << 32) | (uint32_t)(u + w + 4096));
+                    if (it2 == plane.end() || it2->second != key) break;
+                    w++;
+                }
+                int h = 1;
+                bool grow = true;
+                while (grow) {
+                    for (int du = 0; du < w; du++) {
+                        auto it2 = plane.find(((int64_t)(v + h + 4096) << 32) | (uint32_t)(u + du + 4096));
+                        if (it2 == plane.end() || it2->second != key) { grow = false; break; }
+                    }
+                    if (grow) h++;
+                }
+                for (int dv = 0; dv < h; dv++)
+                    for (int du = 0; du < w; du++)
+                        plane.erase(((int64_t)(v + dv + 4096) << 32) | (uint32_t)(u + du + 4096));
+
+                if ((int)(mv.size() / 3) >= 60000) flushMicro();
+                unsigned short baseIdx = (unsigned short)(mv.size() / 3);
+                const int order[6] = { 0, 1, 2, 0, 2, 3 };
+                for (int k = 0; k < 6; k++) mi.push_back(baseIdx + (unsigned short)order[k]);
+                uint32_t colorKey = (uint32_t)(key >> 16);
+                int aoPacked = (int)(key & 0xffff);
+                int cell[3];
+                if (axis == 0)      { cell[0] = mfaces[i].plane; cell[1] = v; cell[2] = u; }
+                else if (axis == 1) { cell[0] = u; cell[1] = mfaces[i].plane; cell[2] = v; }
+                else                { cell[0] = u; cell[1] = v; cell[2] = mfaces[i].plane; }
+                for (int k = 0; k < 4; k++) {
+                    const float* p = F.v[k];
+                    float off[3];
+                    off[axis] = p[axis];
+                    off[uComp] = p[uComp] * (float)w;
+                    off[vComp] = p[vComp] * (float)h;
+                    float lx2 = (cell[0] - x0 * MICRO_DIV + off[0]) * MS;
+                    float ly2 = (cell[1] + off[1]) * MS;
+                    float lz2 = (cell[2] - z0 * MICRO_DIV + off[2]) * MS;
+                    mv.push_back(lx2); mv.push_back(ly2); mv.push_back(lz2);
+                    mn.push_back(F.normal[0]); mn.push_back(F.normal[1]); mn.push_back(F.normal[2]);
+                    float ao = AO_CURVE_M[(aoPacked >> (k * 2)) & 3];
+                    mc.push_back((unsigned char)std::clamp(((colorKey >> 24) & 0xff) * ao, 0.0f, 255.0f));
+                    mc.push_back((unsigned char)std::clamp(((colorKey >> 16) & 0xff) * ao, 0.0f, 255.0f));
+                    mc.push_back((unsigned char)std::clamp(((colorKey >> 8) & 0xff) * ao, 0.0f, 255.0f));
+                    mc.push_back((unsigned char)(colorKey & 0xff));
+                }
+                chunk.microQuadCount++;
+            }
+            gi = gj;
+        }
+        flushMicro();
+        if (chunk.microQuadCount > gMicroMaxChunkQuads) gMicroMaxChunkQuads = chunk.microQuadCount;
+    }
+
     int vertexCount = (int)(verts.size() / 3);
     chunk.vertexCount = vertexCount;
     if (vertexCount > 0) {
@@ -4245,6 +5744,484 @@ static void buildChunkMesh(int cx, int cz) {
         chunk.hasMesh = true;
     }
     chunk.isDirty = false;
+}
+
+
+// ----------------------------------------------------------------------------
+// Dungeon sotterranei istanziati (environment separato)
+// Scelta: niente scavo nella heightmap di superficie. Ogni ingresso carica
+// lo stesso sistema con seed derivato: layout deterministico, collisioni
+// proprie, camera cutaway e ritorno esatto al punto di ingresso.
+// ----------------------------------------------------------------------------
+constexpr int DUN_X = 112, DUN_Y = 36, DUN_Z = 96;
+static std::vector<uint8_t> gDunGrid, gDunCarved, gDunBlocked;
+static std::vector<LightSource> gDunLights;
+struct DunRoom { int x, z, w, d; const char* name; };
+static std::vector<DunRoom> gDunRooms;
+struct DunLoot { int x, z; bool taken; };
+static std::vector<DunLoot> gDunLoot;
+static int gDunDoorX = 80, gDunDoorZ = 58;
+static bool gDunDoorOpen = false;
+static Vector2 gDunSpawn{20, 56}, gDunExit{14, 50}, gDunVault{92, 58};
+static long gDunVertices = 0;
+static int gDunKind = 0;
+static inline size_t dunIdx(int x,int y,int z){ return ((size_t)x*DUN_Y+y)*DUN_Z+z; }
+static inline size_t dunMapIdx(int x,int z){ return (size_t)x*DUN_Z+z; }
+static bool dunIn(int x,int y,int z){ return x>=0&&x<DUN_X&&y>=0&&y<DUN_Y&&z>=0&&z<DUN_Z; }
+static void dunSet(int x,int y,int z,uint8_t id){ if(dunIn(x,y,z)) gDunGrid[dunIdx(x,y,z)]=id; }
+static uint8_t dunGet(int x,int y,int z){ return dunIn(x,y,z)?gDunGrid[dunIdx(x,y,z)]:ROCK_DARK; }
+static void dunBox(int x0,int y0,int z0,int x1,int y1,int z1,uint8_t id){
+    for(int y=std::min(y0,y1);y<=std::max(y0,y1);y++)
+      for(int z=std::min(z0,z1);z<=std::max(z0,z1);z++)
+        for(int x=std::min(x0,x1);x<=std::max(x0,x1);x++) dunSet(x,y,z,id);
+}
+static void dunCarveRect(int x,int z,int w,int d,uint32_t seed){
+    for(int zz=z;zz<z+d;zz++) for(int xx=x;xx<x+w;xx++){
+        if(xx<1||xx>=DUN_X-1||zz<1||zz>=DUN_Z-1) continue;
+        gDunCarved[dunMapIdx(xx,zz)]=1;
+        float h=hash3D(xx,0,zz,seed);
+        uint8_t fm = gDunKind==1 ? (h<0.42f?GRASS:(h<0.72f?MOSS:PATH_DIRT)) :
+                     gDunKind==2 ? (h<0.18f?SNOW:(h<0.58f?ROCK:STONE_WORN)) :
+                     gDunKind==3 ? (h<0.55f?STONE_LIGHT:(h<0.82f?PLASTER:MORTAR)) :
+                     (h<0.16f?MOSS:(h<0.55f?STONE_WORN:STONE_LIGHT));
+        dunSet(xx,0,zz,fm);
+        if((xx%8==0||zz%8==0)&&h<0.7f) dunSet(xx,0,zz,gDunKind==1?PATH_STONE:MORTAR);
+    }
+}
+static void dunCorridor(int x0,int z0,int x1,int z1,int width,uint32_t seed){
+    int x=x0,z=z0;
+    while(x!=x1){ dunCarveRect(std::min(x,x+width-1),z-width/2,width,width,seed); x+=(x1>x?1:-1); }
+    while(z!=z1){ dunCarveRect(x-width/2,std::min(z,z+width-1),width,width,seed); z+=(z1>z?1:-1); }
+    dunCarveRect(x-width/2,z-width/2,width,width,seed);
+}
+static void dunLight(int x,int y,int z,Color c,float r,float inten,uint8_t kind){
+    LightSource l; l.pos={(x+0.5f)*CUBE_SIZE,(float)y*CUBE_SIZE,(z+0.5f)*CUBE_SIZE};
+    l.color=c; l.radius=r; l.intensity=inten; l.kind=kind; l.phase=0; l.speed=1;
+    gDunLights.push_back(l);
+}
+static void dunTorch(int x,int z){
+    dunBox(x,1,z,x,4,z,WOOD_DARK); dunSet(x,5,z,IRON); dunSet(x,6,z,LANTERN);
+    gDunBlocked[dunMapIdx(x,z)]=1;
+    dunLight(x,7,z,Color{255,184,96,255},4.6f,1.25f,LIGHT_LANTERN);
+}
+static void dunCrystal(int x,int z,bool purple,int h){
+    uint8_t id=purple?CRYSTAL_PURPLE:CRYSTAL_CYAN;
+    for(int y=1;y<=h;y++){ int r=(y>h-2)?0:1;
+        for(int dz=-r;dz<=r;dz++)for(int dx=-r;dx<=r;dx++) if(abs(dx)+abs(dz)<=r) dunSet(x+dx,y,z+dz,id); }
+    gDunBlocked[dunMapIdx(x,z)]=1;
+    dunLight(x,h+2,z,purple?Color{178,110,255,255}:Color{96,220,255,255},4.0f,1.05f,
+             purple?LIGHT_CRYSTAL_PURPLE:LIGHT_CRYSTAL_CYAN);
+}
+static void dunChest(int x,int z){
+    dunBox(x,1,z,x+3,2,z+2,WOOD_DARK); dunBox(x,3,z,x+3,3,z+2,WOOD);
+    dunSet(x+1,2,z+2,BRASS); dunSet(x+2,2,z+2,BRASS);
+    for(int dz=0;dz<=2;dz++)for(int dx=0;dx<=3;dx++) gDunBlocked[dunMapIdx(x+dx,z+dz)]=1;
+    gDunLoot.push_back(DunLoot{x+1,z+3,false});
+}
+static void generateDungeon(uint32_t seed, int kind=0){
+    gDunKind = kind;
+    gDunGrid.assign((size_t)DUN_X*DUN_Y*DUN_Z,AIR);
+    gDunCarved.assign((size_t)DUN_X*DUN_Z,0);
+    gDunBlocked.assign((size_t)DUN_X*DUN_Z,0);
+    gDunLights.clear(); gDunRooms.clear(); gDunLoot.clear(); gDunDoorOpen=false;
+    if (kind==1) gDunRooms={ {8,42,26,28,"Radura"}, {8,8,30,24,"Bosco funghi"},
+                {46,8,30,26,"Stagno"}, {84,10,22,24,"Cascata"},
+                {44,50,30,28,"Albero antico"}, {84,48,22,24,"Tesoro"} };
+    else if (kind==2) gDunRooms={ {8,42,26,28,"Ingresso"}, {8,8,30,24,"Vetta"},
+                {46,8,30,26,"Forgia"}, {84,10,22,24,"Lago ghiacciato"},
+                {44,50,30,28,"Altare roccia"}, {84,48,22,24,"Tesoro"} };
+    else if (kind==3) gDunRooms={ {8,42,26,28,"Atrio Sky Citadel"}, {8,8,30,24,"Torri blu"},
+                {46,8,30,26,"Piazza cristallo"}, {84,10,22,24,"Grand Hall"},
+                {44,50,30,28,"Ponte e trono"}, {84,48,22,24,"Tesoro"} };
+    else gDunRooms={ {8,42,26,28,"Ingresso"}, {8,8,30,24,"Caverna cristalli"},
+                {46,8,30,26,"Sala lava"}, {84,10,22,24,"Cisterna"},
+                {44,50,30,28,"Altare"}, {84,48,22,24,"Tesoro"} };
+    for(auto &r:gDunRooms) dunCarveRect(r.x,r.z,r.w,r.d,seed);
+    dunCorridor(21,42,21,32,7,seed);       // ingresso -> cristalli
+    dunCorridor(38,20,46,20,7,seed);       // cristalli -> lava
+    dunCorridor(76,21,84,21,7,seed);       // lava -> cisterna
+    dunCorridor(61,34,61,50,7,seed);       // lava -> altare
+    dunCorridor(34,58,44,58,7,seed);       // ingresso -> altare
+    dunCorridor(74,58,84,58,7,seed);       // altare -> tesoro (porta)
+    dunCorridor(95,34,95,48,6,seed);       // cisterna -> tesoro, loop
+    // Pareti cutaway: nord/est alte, sud/ovest basse per camera isometrica.
+    for(int z=0;z<DUN_Z;z++)for(int x=0;x<DUN_X;x++){
+        if(gDunCarved[dunMapIdx(x,z)]) continue;
+        bool cN=z+1<DUN_Z&&gDunCarved[dunMapIdx(x,z+1)];
+        bool cS=z>0&&gDunCarved[dunMapIdx(x,z-1)];
+        bool cE=x+1<DUN_X&&gDunCarved[dunMapIdx(x+1,z)];
+        bool cW=x>0&&gDunCarved[dunMapIdx(x-1,z)];
+        if(!cN&&!cS&&!cE&&!cW) continue;
+        int h=(cN||cE)?12:4;
+        if((cN||cE)&&(cS||cW)) h=8;
+        if(kind==1) h=(cN||cE)?8:3;
+        if(kind==2) h=(cN||cE)?14:5;
+        if(kind==3) h=(cN||cE)?12:4;
+        h+= (hash3D(x,9,z,seed)<0.18f)?-2:0;
+        for(int y=0;y<h;y++){
+            float hh=hash3D(x,y,z,seed+3u);
+            uint8_t wm = kind==1 ? (y>5?(hh<0.65f?LEAVES:LEAVES_DARK):(hh<0.35f?BARK:MOSS)) :
+                         kind==2 ? (hh<0.10f?ORE:(hh<0.48f?ROCK:(hh<0.78f?ROCK_DARK:CLIFF))) :
+                         kind==3 ? (hh<0.22f?PLASTER:(hh<0.62f?STONE_LIGHT:STONE_BRICK)) :
+                         (hh<0.14f?MOSS:(hh<0.45f?STONE_BRICK:(hh<0.72f?ROCK:ROCK_DARK)));
+            dunSet(x,y,z,wm);
+        }
+        if(h>=8) dunSet(x,h,z,kind==1?LEAVES_LIGHT:(kind==2?SNOW:(kind==3?CLOTH_BLUE:STONE_LIGHT)));
+    }
+    // Basamento roccioso scuro attorno alle stanze: niente isola fluttuante.
+    for(int z=0;z<DUN_Z;z++)for(int x=0;x<DUN_X;x++){
+        if(gDunCarved[dunMapIdx(x,z)]) continue;
+        bool near=false;
+        for(int dz=-5;dz<=5&&!near;dz++)for(int dx=-5;dx<=5;dx++){
+            int nx=x+dx,nz=z+dz;
+            if(nx>=0&&nx<DUN_X&&nz>=0&&nz<DUN_Z&&gDunCarved[dunMapIdx(nx,nz)]){near=true;break;}
+        }
+        if(near) for(int y=0;y<3;y++) if(dunGet(x,y,z)==AIR)
+            dunSet(x,y,z,kind==1?(y==2?GRASS_DARK:PATH_DIRT):(kind==3?CLOUD:ROCK_DARK));
+    }
+    // Pilastri, archi e travi parziali: soffitto suggerito senza coprire vista.
+    for(auto &r:gDunRooms){
+        const int px[4]={r.x+2,r.x+r.w-3,r.x+2,r.x+r.w-3};
+        const int pz[4]={r.z+2,r.z+2,r.z+r.d-3,r.z+r.d-3};
+        for(int i=0;i<4;i++){ dunBox(px[i],1,pz[i],px[i]+1,11,pz[i]+1,
+                kind==1?BARK:(kind==2?ROCK_DARK:STONE_BRICK));
+            dunBox(px[i]-1,11,pz[i]-1,px[i]+2,12,pz[i]+2,
+                kind==1?LEAVES:(kind==2?SNOW:(kind==3?CLOTH_BLUE:STONE_LIGHT)));
+            gDunBlocked[dunMapIdx(px[i],pz[i])]=1; }
+        if(kind!=3) for(int x=r.x+4;x<r.x+r.w-2;x+=16) dunBox(x,12,r.z+2,x,12,r.z+r.d-3,WOOD_DARK);
+    }
+    // Scale di uscita e portale di ritorno.
+    for(int i=0;i<7;i++) dunBox(10,1+i,48+i,16,1+i,48+i,STONE_WORN);
+    for(int y=2;y<=11;y++)for(int x=10;x<=16;x++)
+        dunSet(x,y,47,(x>=12&&x<=14&&y>=4&&y<=9)?(kind==1?MUSHROOM_GLOW:(kind==2?WINDOW_AMBER:PORTAL_CORE)):ROCK_DARK);
+    dunLight(13,8,49,Color{176,112,255,255},5.0f,1.25f,LIGHT_PORTAL);
+    // Lava con ponte di legno; acqua nella cisterna con passerella pietra.
+    for(int z=15;z<=27;z++)for(int x=52;x<=70;x++){
+        if(hypotf((x-61)/10.0f,(z-21)/7.0f)<1.0f){ dunSet(x,0,z,(kind==1||kind==3)?WATER_DEEP:LAVA); gDunBlocked[dunMapIdx(x,z)]=1; }
+    }
+    for(int z=19;z<=23;z++)for(int x=50;x<=72;x++){ dunSet(x,1,z,kind==3?((x%3==0)?BRASS:STONE_LIGHT):((x%3==0)?WOOD_DARK:WOOD));
+        gDunBlocked[dunMapIdx(x,z)]=0; }
+    dunLight(61,5,21,kind==1?Color{96,230,196,255}:(kind==3?Color{170,220,255,255}:Color{255,116,48,255}),6.0f,1.35f,kind==0||kind==2?LIGHT_LAVA:LIGHT_CRYSTAL_CYAN);
+    for(int z=16;z<=28;z++)for(int x=88;x<=102;x++){
+        if(hypotf((x-95)/8.0f,(z-22)/7.0f)<1.0f){ dunSet(x,0,z,WATER_DEEP); gDunBlocked[dunMapIdx(x,z)]=1; }
+    }
+    for(int x=86;x<=104;x++)for(int z=21;z<=23;z++){ dunSet(x,1,z,kind==1?WOOD:(kind==2?SNOW:STONE_LIGHT)); gDunBlocked[dunMapIdx(x,z)]=0; }
+    dunLight(95,6,22,Color{92,190,255,255},4.5f,0.9f,LIGHT_CRYSTAL_CYAN);
+    // Porta tesoro chiusa ma apribile con F.
+    for(int z=gDunDoorZ-2;z<=gDunDoorZ+2;z++){
+        dunBox(gDunDoorX,1,z,gDunDoorX,8,z,(z==gDunDoorZ)?IRON:WOOD_DARK);
+        gDunBlocked[dunMapIdx(gDunDoorX,z)]=1;
+    }
+    dunBox(gDunDoorX,9,gDunDoorZ-3,gDunDoorX,10,gDunDoorZ+3,STONE_LIGHT);
+    // Altare, cristalli, torciere, loot.
+    dunBox(56,1,60,66,2,66,STONE_BRICK); dunBox(58,3,62,64,3,64,STONE_LIGHT);
+    dunCrystal(61,63,true,8);
+    dunCrystal(15,15,true,7); dunCrystal(28,24,false,6); dunCrystal(18,27,false,5);
+    dunCrystal(90,54,true,6); dunCrystal(101,66,false,5);
+    const int torches[][2]={{12,46},{30,46},{12,66},{30,66},{12,12},{34,12},{50,12},{72,12},
+                            {88,14},{102,14},{48,54},{70,54},{88,52},{102,52},{61,38},{21,36}};
+    for(auto &t:torches) dunTorch(t[0],t[1]);
+    dunChest(27,63); dunChest(31,13); dunChest(98,13); dunChest(90,64); dunChest(97,64);
+    // Barili/casse placeholder bloccanti.
+    dunBox(48,1,68,50,3,70,WOOD); dunBox(68,1,52,70,2,54,WOOD_DARK);
+    for(int z=68;z<=70;z++)for(int x=48;x<=50;x++)gDunBlocked[dunMapIdx(x,z)]=1;
+
+    // Ambientazione bioma: dettagli voxel, luci soffuse, niente sprite.
+    if (kind==1) {
+        const int trees[][2]={{14,14},{31,14},{14,62},{31,62},{50,56},{70,68},{90,16},{100,56}};
+        for(auto&t:trees){ dunBox(t[0],1,t[1],t[0]+1,10,t[1]+1,BARK);
+            for(int y=8;y<=13;y++){int r=y>11?3:4;
+              for(int dz=-r;dz<=r;dz++)for(int dx=-r;dx<=r;dx++)
+                if(dx*dx+dz*dz<=r*r && hash3D(t[0]+dx,y,t[1]+dz,seed)>0.16f)
+                  dunSet(t[0]+dx,y,t[1]+dz,(dx+dz+y)%3?LEAVES:LEAVES_LIGHT);}
+            gDunBlocked[dunMapIdx(t[0],t[1])]=1; }
+        const int shrooms[][2]={{18,24},{25,18},{52,14},{68,28},{88,62},{58,70}};
+        for(auto&m:shrooms){dunBox(m[0],1,m[1],m[0],3,m[1],PLASTER);
+            dunBox(m[0]-1,4,m[1]-1,m[0]+1,5,m[1]+1,MUSHROOM_GLOW);
+            gDunBlocked[dunMapIdx(m[0],m[1])]=1;
+            dunLight(m[0],6,m[1],Color{110,240,205,255},4.2f,1.0f,LIGHT_CRYSTAL_CYAN);}
+        for(int i=0;i<90;i++){int x=10+(int)(hash3D(i,1,7,seed)*96),z=10+(int)(hash3D(i,2,7,seed)*76);
+            if(gDunCarved[dunMapIdx(x,z)]&&!gDunBlocked[dunMapIdx(x,z)]&&dunGet(x,1,z)==AIR)
+                dunSet(x,1,z,i%5==0?FLOWER_PINK:(i%3==0?FLOWER_YELLOW:GRASS_TUFT));}
+        dunLight(61,10,63,Color{255,214,130,255},6.5f,1.15f,LIGHT_WINDOW);
+    } else if (kind==2) {
+        const int spikes[][2]={{14,14},{31,14},{14,62},{31,62},{50,56},{70,68},{90,16},{100,56}};
+        for(auto&t:spikes){for(int y=1;y<=12;y++){int r=y>8?0:(y>4?1:2);
+            for(int dz=-r;dz<=r;dz++)for(int dx=-r;dx<=r;dx++)
+              if(abs(dx)+abs(dz)<=r) dunSet(t[0]+dx,y,t[1]+dz,y>9?SNOW:(y%4==0?ORE:ROCK));}
+            gDunBlocked[dunMapIdx(t[0],t[1])]=1;}
+        for(int x=48;x<=72;x+=8){dunBox(x,1,12,x,9,12,WOOD_DARK);dunBox(x,9,12,x+5,10,12,WOOD);}
+        const int braziers[][2]={{18,52},{28,52},{54,62},{68,62},{92,54},{100,54}};
+        for(auto&b:braziers){dunBox(b[0]-1,1,b[1]-1,b[0]+1,2,b[1]+1,IRON);
+            dunSet(b[0],3,b[1],EMBER);dunSet(b[0],4,b[1],LANTERN);
+            gDunBlocked[dunMapIdx(b[0],b[1])]=1;
+            dunLight(b[0],5,b[1],Color{255,166,76,255},4.8f,1.2f,LIGHT_LANTERN);}
+        for(int i=0;i<70;i++){int x=10+(int)(hash3D(i,3,9,seed)*96),z=10+(int)(hash3D(i,4,9,seed)*76);
+            if(gDunCarved[dunMapIdx(x,z)]&&!gDunBlocked[dunMapIdx(x,z)]&&dunGet(x,1,z)==AIR)
+                dunSet(x,1,z,i%4==0?ORE:(i%3==0?SNOW:ROCK));}
+    } else if (kind==3) {
+        // ---- Castello nel void (reference Sky Citadel) ----
+        // Isole di pietra sospese tra nuvole viola: ponte lungo con
+        // stendardi animati, torri tetti blu/cuspidi oro, piazza con
+        // fontana cristallo ciano, statue guardiane, portale viola della
+        // Grand Hall, alberi rosa/verdi con foglie al vento, cascate che
+        // cadono nel void e nuvole voxel semitrasparenti.
+        auto banner=[&](int x,int z,int topY,int len,bool alongZ){
+            // Stendardo voxel appeso: asta oro, telo viola animato (shader
+            // texcoord), bordo e punta oro. alongZ: telo nel piano YZ.
+            for(int i=-2;i<=2;i++) dunSet(alongZ?x:x+i,topY+1,alongZ?z+i:z,BRASS);
+            for(int y=topY;y>topY-len;y--){
+                int taper=(y==topY-len+1)?0:1; // telo stretto, punta singola
+                for(int i=-taper;i<=taper;i++){
+                    uint8_t m=(abs(i)==1||y==topY)?BANNER_GOLD:BANNER_PURPLE;
+                    dunSet(alongZ?x:x+i,y,alongZ?z+i:z,m);
+                }
+            }
+        };
+        auto lanternPost=[&](int x,int z,int baseY){
+            dunBox(x,baseY,z,x,baseY+4,z,IRON);
+            dunSet(x,baseY+5,z,LANTERN); dunSet(x,baseY+6,z,BRASS);
+            dunLight(x,baseY+6,z,Color{255,196,104,255},4.8f,1.2f,LIGHT_LANTERN);
+        };
+        auto voidTree=[&](int x,int z,bool pink){
+            dunBox(x,1,z,x+1,7,z+1,BARK);
+            gDunBlocked[dunMapIdx(x,z)]=1;
+            for(int y=6;y<=11;y++){int r=(y>9)?3:4;
+                for(int dz=-r;dz<=r;dz++)for(int dx=-r;dx<=r;dx++){
+                    if(dx*dx+dz*dz>r*r)continue;
+                    if(hash3D(x+dx,y,z+dz,seed+991u)<0.14f)continue;
+                    uint8_t m=pink?((dx+dz+y)%3?LEAVES_VOID_PINK:LEAVES_PINK_LIGHT)
+                                  :((dx+dz+y)%3?LEAVES_VOID:LEAVES_LIGHT);
+                    dunSet(x+dx,y,z+dz,m);
+                }}
+        };
+        auto statue=[&](int x,int z){
+            dunBox(x-1,1,z-1,x+1,2,z+1,STONE_BRICK);          // basamento
+            dunBox(x-1,3,z,x+1,6,z,STONE_LIGHT);              // gambe/tunica
+            dunBox(x-1,7,z,x+1,10,z,STONE_WORN);              // torso
+            dunSet(x,11,z,STONE_LIGHT);                       // testa
+            dunBox(x-1,12,z,x+1,12,z,BRASS);                  // elmo/corona
+            dunBox(x-2,6,z,x-2,10,z,STONE_WORN);              // braccio scudo
+            dunBox(x+2,4,z,x+2,12,z,IRON);                    // lancia
+            dunSet(x+2,13,z,BRASS);
+            dunSet(x,9,z-1,CRYSTAL_CYAN);                     // gemma petto
+            for(int dz=-1;dz<=1;dz++)for(int dx=-1;dx<=1;dx++)
+                gDunBlocked[dunMapIdx(x+dx,z+dz)]=1;
+        };
+        auto waterfall=[&](int x,int z,int topY,int width,bool alongZ){
+            // Colonna voxel animata in shader (striature che scorrono),
+            // schiuma alla base tra le nuvole.
+            for(int y=0;y<=topY;y++)for(int i=0;i<width;i++){
+                if(hash3D(x+i,y,z,seed+733u)<0.10f)continue; // frange irregolari
+                dunSet(alongZ?x:x+i,y,alongZ?z+i:z,WATERFALL);
+            }
+            for(int i=-1;i<=width;i++)
+                dunSet(alongZ?x-1:x+i,0,alongZ?z+i:z+1,WATER_FOAM);
+            dunLight(x,topY/2,z,Color{120,210,255,255},4.4f,0.8f,LIGHT_CRYSTAL_CYAN);
+        };
+
+        // Torri: fusto pietra, finestre ambra, tetto blu a gradoni, cuspide oro.
+        const int towers[][2]={{12,12},{32,12},{12,64},{32,64},{50,54},{70,70},{90,14},{100,64}};
+        for(auto&t:towers){
+            dunBox(t[0]-2,1,t[1]-2,t[0]+2,12,t[1]+2,STONE_BRICK);
+            dunBox(t[0]-2,1,t[1]-2,t[0]+2,3,t[1]+2,STONE_WORN);
+            dunBox(t[0]-3,12,t[1]-3,t[0]+3,13,t[1]+3,STONE_LIGHT); // merli/base tetto
+            for(int i=-3;i<=3;i+=2){dunSet(t[0]+i,14,t[1]-3,STONE_LIGHT);dunSet(t[0]+i,14,t[1]+3,STONE_LIGHT);}
+            dunBox(t[0]-2,14,t[1]-2,t[0]+2,15,t[1]+2,CLOTH_BLUE);
+            dunBox(t[0]-1,16,t[1]-1,t[0]+1,17,t[1]+1,CLOTH_BLUE);
+            dunSet(t[0],18,t[1],CLOTH_BLUE); dunSet(t[0],19,t[1],BRASS); dunSet(t[0],20,t[1],BRASS);
+            dunSet(t[0],8,t[1]-3,WINDOW_AMBER); dunSet(t[0],5,t[1]-3,WINDOW_CORE);
+            dunSet(t[0]-3,7,t[1],WINDOW_AMBER);
+            banner(t[0],t[1]-3,11,6,false);
+            gDunBlocked[dunMapIdx(t[0],t[1])]=1;
+            dunLight(t[0],9,t[1]-4,Color{255,205,120,255},4.8f,1.1f,LIGHT_WINDOW);
+        }
+        // Muri con merli, finestre calde e stendardi sulle pareti nord.
+        for(auto&r:gDunRooms){
+            for(int x=r.x+2;x<r.x+r.w-2;x+=4) dunSet(x,13,r.z+1,STONE_LIGHT);
+            for(int x=r.x+6;x<r.x+r.w-4;x+=12) banner(x,r.z+2,11,6,false);
+            for(int x=r.x+5;x<r.x+r.w-3;x+=10) dunSet(x,6,r.z+1,WINDOW_CORE);
+        }
+        // Ponte Sky Citadel: Atrio -> Ponte/trono, impalcato pietra rialzato,
+        // parapetti, piloni nel void, lanterne e stendardi appesi ai lati.
+        for(int x=32;x<=46;x++)for(int z=55;z<=61;z++){
+            dunSet(x,1,z,((x+z)%5==0)?STONE_WORN:STONE_LIGHT);
+            if(z==55||z==61){dunBox(x,2,z,x,3,z,STONE_BRICK);
+                if(x%4==0)dunSet(x,4,z,STONE_LIGHT);}
+        }
+        for(int x=34;x<=44;x+=5)for(int z=55;z<=61;z+=6){
+            dunBox(x-1,-0,z-1,x+1,0,z+1,ROCK_DARK); // pilone/base nel void
+        }
+        for(int x=34;x<=44;x+=5){banner(x,54,3,3,false);banner(x,62,3,3,false);
+            lanternPost(x,55,4);lanternPost(x,61,4);}
+        // Piazza cristallo: cerchio pietra, fontana e cristallo ciano alto.
+        for(int dz=-8;dz<=8;dz++)for(int dx=-8;dx<=8;dx++){
+            int d=dx*dx+dz*dz;
+            if(d<=64&&d>=42)dunSet(61+dx,1,21+dz,BRASS);
+            else if(d<42)dunSet(61+dx,1,21+dz,STONE_LIGHT);
+        }
+        dunBox(57,2,17,65,3,25,STONE_BRICK);
+        dunBox(58,4,18,64,4,24,WATER_DEEP);
+        dunCrystal(61,21,false,11);
+        // Causeway attraverso la fontana: percorso resta libero e leggibile.
+        for(int x=56;x<=66;x++)for(int z=20;z<=22;z++){
+            if(x==61&&z==21)continue;
+            dunBox(x,2,z,x,4,z,AIR); dunSet(x,1,z,STONE_LIGHT);
+            gDunBlocked[dunMapIdx(x,z)]=0;
+        }
+        for(int z=17;z<=25;z++)for(int x=57;x<=65;x++)
+            if(z<20||z>22)gDunBlocked[dunMapIdx(x,z)]=1;
+        voidTree(50,12,true); voidTree(72,30,false); voidTree(52,30,false);
+        // Grand Hall: portale viola alto tra statue guardiane, scale e stendardi.
+        for(int y=2;y<=15;y++)for(int x=90;x<=100;x++){
+            bool core=(x>=93&&x<=97&&y>=4&&y<=13);
+            bool arch=(y>=14&&abs(x-95)>(15-y)*2);
+            if(arch)continue;
+            dunSet(x,y,11,core?PORTAL_CORE:((x==90||x==100||y==15)?BRASS:STONE_BRICK));
+        }
+        statue(87,16); statue(103,16);
+        banner(88,12,12,7,false); banner(102,12,12,7,false);
+        dunLight(95,10,14,Color{190,120,255,255},6.5f,1.35f,LIGHT_PORTAL);
+        // Alberi e piantagioni nelle corti.
+        voidTree(14,50,true); voidTree(29,64,false); voidTree(52,68,true);
+        voidTree(68,56,false); voidTree(88,56,true); voidTree(102,68,false);
+        for(int i=0;i<110;i++){int x=10+(int)(hash3D(i,8,3,seed)*96),z=10+(int)(hash3D(i,9,3,seed)*76);
+            if(gDunCarved[dunMapIdx(x,z)]&&!gDunBlocked[dunMapIdx(x,z)]&&dunGet(x,1,z)==AIR)
+                dunSet(x,1,z,i%6==0?FLOWER_PINK:(i%4==0?FLOWER_PURPLE:GRASS_TUFT));}
+        // Cascate dai bordi delle isole nel void.
+        waterfall(36,5,10,4,false); waterfall(76,35,9,4,true);
+        waterfall(106,28,11,4,true); waterfall(40,73,9,5,false);
+        waterfall(78,73,10,4,false);
+        // Nuvole voxel semitrasparenti attorno/sotto i bordi + rocce fluttuanti.
+        for(int z=0;z<DUN_Z;z+=2)for(int x=0;x<DUN_X;x+=2){
+            if(gDunCarved[dunMapIdx(x,z)]) continue;
+            bool near=false;
+            for(int dz=-6;dz<=6&&!near;dz++)for(int dx=-6;dx<=6;dx++){
+                int nx=x+dx,nz=z+dz;
+                if(nx>=0&&nx<DUN_X&&nz>=0&&nz<DUN_Z&&gDunCarved[dunMapIdx(nx,nz)]) near=true;
+            }
+            float hh=hash3D(x/2,5,z/2,seed+555u);
+            if(near&&hh>0.36f){
+                dunBox(x,0,z,x+3,1,z+3,CLOUD_SOFT);
+                if(hh>0.74f)dunBox(x+1,2,z+1,x+2,2,z+2,CLOUD_SOFT);
+                if(hh>0.86f)dunSet(x+1,3,z+1,CLOUD_SOFT);
+            } else if(!near&&hh>0.985f){
+                dunBox(x,1,z,x+2,2,z+2,ROCK_DARK);       // roccia fluttuante
+                dunBox(x,3,z,x+2,3,z+2,CLOUD_SOFT);
+            }
+        }
+        // Sotto-isola rocciosa sfumata nelle nuvole (bordi stanze).
+        for(int z=2;z<DUN_Z-2;z++)for(int x=2;x<DUN_X-2;x++){
+            if(gDunCarved[dunMapIdx(x,z)]||dunGet(x,0,z)!=AIR)continue;
+            bool near=false;
+            for(int dz=-3;dz<=3&&!near;dz++)for(int dx=-3;dx<=3;dx++){
+                int nx=x+dx,nz=z+dz;
+                if(nx>=0&&nx<DUN_X&&nz>=0&&nz<DUN_Z&&gDunCarved[dunMapIdx(nx,nz)])near=true;
+            }
+            if(near&&hash3D(x,4,z,seed)>0.45f)dunSet(x,0,z,ROCK_DARK);
+        }
+        dunLight(61,12,63,Color{255,226,160,255},7.0f,1.2f,LIGHT_WINDOW);
+    }
+    // BFS validazione: spawn deve raggiungere altare, cisterna e porta tesoro.
+    std::vector<uint8_t> vis((size_t)DUN_X*DUN_Z,0); std::vector<int> q;
+    int sx=(int)gDunSpawn.x,sz=(int)gDunSpawn.y; vis[dunMapIdx(sx,sz)]=1;q.push_back(sx*DUN_Z+sz);
+    size_t head=0; const int dxs[4]={1,-1,0,0},dzs[4]={0,0,1,-1};
+    while(head<q.size()){int c=q[head++],x=c/DUN_Z,z=c%DUN_Z;
+        for(int d=0;d<4;d++){int nx=x+dxs[d],nz=z+dzs[d];
+            if(nx<1||nx>=DUN_X-1||nz<1||nz>=DUN_Z-1)continue;
+            size_t ii=dunMapIdx(nx,nz);
+            if(vis[ii]||!gDunCarved[ii]||gDunBlocked[ii])continue;
+            vis[ii]=1;q.push_back(nx*DUN_Z+nz);}}
+    printf("DUNGEON kind=%d name=%s seed=%u rooms=%d loot=%d lights=%d reachable=%d altar=%d cistern=%d door=%d\n",
+           kind,dungeonKindName(kind),seed,(int)gDunRooms.size(),(int)gDunLoot.size(),(int)gDunLights.size(),(int)q.size(),
+           vis[dunMapIdx(61,58)]?1:0,vis[dunMapIdx(95,22)]?1:0,vis[dunMapIdx(78,58)]?1:0);
+    fflush(stdout);
+}
+static bool dungeonWalkableWorld(float wx,float wz){
+    int x=(int)floorf(wx/CUBE_SIZE),z=(int)floorf(wz/CUBE_SIZE);
+    if(x<1||x>=DUN_X-1||z<1||z>=DUN_Z-1)return false;
+    size_t i=dunMapIdx(x,z); return gDunCarved[i]&&!gDunBlocked[i];
+}
+static std::vector<Mesh> gDunCloudMeshes;
+static long gDunCloudVertices = 0;
+static std::vector<Mesh> buildDungeonMeshes(){
+    for (Mesh& m : gDunCloudMeshes) UnloadMesh(m);
+    gDunCloudMeshes.clear(); gDunCloudVertices = 0;
+    std::vector<Mesh> out;
+    // Due stream: opaco e nuvole trasparenti (disegnate per ultime).
+    struct Stream { std::vector<float> v,n,tc; std::vector<unsigned char> c;
+                    std::vector<unsigned short> idx; };
+    Stream opaque, cloud;
+    auto flush=[&](Stream& st, std::vector<Mesh>& dst){
+        if(st.v.empty())return;
+        Mesh m={0};m.vertexCount=(int)(st.v.size()/3);m.triangleCount=(int)(st.idx.size()/3);
+        m.vertices=(float*)MemAlloc(st.v.size()*sizeof(float));memcpy(m.vertices,st.v.data(),st.v.size()*sizeof(float));
+        m.normals=(float*)MemAlloc(st.n.size()*sizeof(float));memcpy(m.normals,st.n.data(),st.n.size()*sizeof(float));
+        m.texcoords=(float*)MemAlloc(st.tc.size()*sizeof(float));memcpy(m.texcoords,st.tc.data(),st.tc.size()*sizeof(float));
+        m.colors=(unsigned char*)MemAlloc(st.c.size());memcpy(m.colors,st.c.data(),st.c.size());
+        m.indices=(unsigned short*)MemAlloc(st.idx.size()*sizeof(unsigned short));memcpy(m.indices,st.idx.data(),st.idx.size()*sizeof(unsigned short));
+        UploadMesh(&m,false);dst.push_back(m);
+        st.v.clear();st.n.clear();st.tc.clear();st.c.clear();st.idx.clear();
+    };
+    for(int z=0;z<DUN_Z;z++)for(int x=0;x<DUN_X;x++)for(int y=0;y<DUN_Y;y++){
+        uint8_t id=dunGet(x,y,z); if(id==AIR)continue;
+        bool isCloud=(id==CLOUD_SOFT||id==CLOUD);
+        Stream& st=isCloud?cloud:opaque;
+        // Codice animazione shader: 1 stendardo, 2 cascata, 3 nuvola, 4 foglie.
+        float anim=0.0f, phase=0.0f;
+        if(id==BANNER_PURPLE||id==BANNER_GOLD){anim=1.0f;
+            phase=std::clamp((12.0f-(float)y)/8.0f,0.0f,1.0f);}
+        else if(id==WATERFALL){anim=2.0f;phase=hash3D(x,0,z,12345u);}
+        else if(isCloud){anim=3.0f;phase=hash3D(x/3,0,z/3,6789u);}
+        else if(id==LEAVES_VOID||id==LEAVES_VOID_PINK){anim=4.0f;phase=hash3D(x,y,z,2468u);}
+        for(int f=0;f<6;f++){ const FaceDef&F=FACES[f];
+            uint8_t nid=dunGet(x+F.dx,y+F.dy,z+F.dz);
+            if(nid!=AIR&&nid!=WATER&&nid!=WATER_DEEP&&nid!=CLOUD_SOFT&&nid!=WATERFALL)continue;
+            if(isCloud&&nid==CLOUD_SOFT)continue;
+            if((int)(st.v.size()/3)>=60000) flush(st,isCloud?gDunCloudMeshes:out);
+            unsigned short base=(unsigned short)(st.v.size()/3);
+            const int order[6]={0,1,2,0,2,3}; for(int k=0;k<6;k++)st.idx.push_back(base+order[k]);
+            Color col=artisticPalette(id); float ambient=gDunKind==1?0.84f:(gDunKind==2?0.74f:(gDunKind==3?0.80f:0.58f)); float shade=isEmissiveBlock(id)?1.0f:F.shade*ambient;
+            unsigned char a=255;
+            if(id==PORTAL_CORE)a=198; else if(id==LANTERN||id==EMBER||id==LAVA)a=208;
+            else if(isEmissiveBlock(id))a=200; else if(id==WATER_DEEP||id==WATERFALL)a=140;
+            else if(id==BANNER_PURPLE||id==BANNER_GOLD)a=238;
+            else if(id==LEAVES_VOID||id==LEAVES_VOID_PINK)a=230;
+            else if(isCloud)a=228; else if(id==SNOW)a=252;
+            else if(id==WOOD||id==WOOD_DARK||id==BARK||id==LEAVES||id==LEAVES_DARK||id==LEAVES_LIGHT)a=250;
+            else if(id==STONE_BRICK||id==STONE_LIGHT||id==STONE_WORN||id==MORTAR||id==ROCK||id==ROCK_DARK||id==MOSS)a=246;
+            else if(id==CLOTH_BLUE)a=238;
+            else if(id==IRON||id==BRASS)a=234;
+            for(int k=0;k<4;k++){const float*pp=F.v[k];
+                st.v.push_back((x+pp[0])*CUBE_SIZE);st.v.push_back((y+pp[1])*CUBE_SIZE);st.v.push_back((z+pp[2])*CUBE_SIZE);
+                st.n.push_back(F.normal[0]);st.n.push_back(F.normal[1]);st.n.push_back(F.normal[2]);
+                st.tc.push_back(anim);st.tc.push_back(phase);
+                st.c.push_back((unsigned char)std::clamp(col.r*shade,0.0f,255.0f));
+                st.c.push_back((unsigned char)std::clamp(col.g*shade,0.0f,255.0f));
+                st.c.push_back((unsigned char)std::clamp(col.b*shade,0.0f,255.0f));st.c.push_back(a);}
+        }
+    }
+    flush(opaque,out); flush(cloud,gDunCloudMeshes);
+    gDunVertices=0; for(auto&m:out)gDunVertices+=m.vertexCount;
+    for(auto&m:gDunCloudMeshes)gDunCloudVertices+=m.vertexCount;
+    printf("DUNGEON_MESH meshes=%d vertices=%ld cloudMeshes=%d cloudVertices=%ld\n",
+           (int)out.size(),gDunVertices,(int)gDunCloudMeshes.size(),gDunCloudVertices); fflush(stdout);
+    return out;
+}
+static void drawDungeonMinimap(Vector3 playerPos){
+    const int ox=1920-252,oy=44,scale=2;
+    DrawRectangle(ox-8,oy-8,DUN_X*scale+16,DUN_Z*scale+42,Color{18,14,28,205});
+    DrawText(dungeonKindName(gDunKind),ox,oy+1,18,Color{255,220,170,255});
+    for(int z=0;z<DUN_Z;z++)for(int x=0;x<DUN_X;x++){
+        if(!gDunCarved[dunMapIdx(x,z)])continue;
+        Color col=gDunBlocked[dunMapIdx(x,z)]?Color{92,74,84,255}:(gDunKind==1?Color{92,150,82,255}:(gDunKind==2?Color{150,142,132,255}:(gDunKind==3?Color{220,220,235,255}:Color{150,132,112,255})));
+        DrawRectangle(ox+x*scale,oy+22+z*scale,scale,scale,col);
+    }
+    DrawCircle(ox+(int)gDunExit.x*scale,oy+22+(int)gDunExit.y*scale,5,Color{190,120,255,255});
+    for(auto&l:gDunLoot) if(!l.taken) DrawCircle(ox+l.x*scale,oy+22+l.z*scale,4,GOLD);
+    int px=(int)(playerPos.x/CUBE_SIZE),pz=(int)(playerPos.z/CUBE_SIZE);
+    DrawCircle(ox+px*scale,oy+22+pz*scale,6,Color{255,92,64,255});
+    DrawCircleLines(ox+px*scale,oy+22+pz*scale,8,WHITE);
 }
 
 // ----------------------------------------------------------------------------
@@ -4394,9 +6371,9 @@ static void drawVoidGradient() {
     const int width = 1920;  // render target supersampling
     const int height = 1080;
     const int strips = 96;
-    const Color topColor     = { 3, 7, 18, 255 };
-    const Color horizonColor = { 42, 74, 108, 255 };
-    const Color bottomColor  = { 5, 12, 26, 255 };
+    const Color topColor     = { 18, 10, 38, 255 };
+    const Color horizonColor = { 92, 62, 128, 255 };
+    const Color bottomColor  = { 22, 12, 44, 255 };
 
     for (int i = 0; i < strips; i++) {
         float t = (float)i / (float)(strips - 1);
@@ -4414,7 +6391,7 @@ static void drawVoidGradient() {
     float radius = std::max((float)width, (float)height) * 0.72f;
     Vector2 center = { width / 2.0f, (float)((int)(height * 0.46f)) };
     DrawCircleGradient(center, radius,
-                       Color{ 82, 122, 158, 42 }, Color{ 82, 122, 158, 0 });
+                       Color{ 150, 104, 190, 46 }, Color{ 150, 104, 190, 0 });
 }
 
 // Shader terreno:
@@ -4431,15 +6408,40 @@ in vec3 vertexNormal;
 in vec4 vertexColor;
 uniform mat4 mvp;
 uniform mat4 matModel;
+uniform float time;
 out vec3 fragPosition;
 out vec3 fragNormal;
 out vec4 fragColor;
+out vec2 fragAnim; // x: tipo animazione dungeon, y: fase/peso
 void main()
 {
-    fragPosition = (matModel * vec4(vertexPosition, 1.0)).xyz;
+    vec3 pos = vertexPosition;
+    float anim = vertexTexCoord.x;
+    float phase = vertexTexCoord.y;
+    // Vento unico e coerente: stendardi e foglie ondeggiano, nuvole
+    // derivano lente. Ampiezze piccole in celle (0.017) = niente shimmer.
+    if (anim > 0.5 && anim < 1.5) {          // stendardo: ancorato in alto
+        float hang = clamp(phase, 0.0, 1.0);
+        float wave = sin(time * 2.3 + pos.x * 55.0 + pos.z * 41.0 - pos.y * 34.0);
+        float wave2 = sin(time * 3.7 + pos.x * 90.0 - pos.y * 55.0);
+        pos.x += (wave * 0.55 + wave2 * 0.18) * hang * hang * 0.017;
+        pos.z += (wave * 0.85) * hang * hang * 0.017;
+        pos.y += wave2 * hang * 0.16 * 0.017;
+    } else if (anim > 2.5 && anim < 3.5) {   // nuvola: deriva lenta
+        pos.x += sin(time * 0.16 + phase * 6.2831) * 1.6 * 0.017;
+        pos.z += cos(time * 0.11 + phase * 4.7) * 1.1 * 0.017;
+        pos.y += sin(time * 0.23 + phase * 9.4) * 0.35 * 0.017;
+    } else if (anim > 3.5 && anim < 4.5) {   // foglie: respiro al vento
+        float sway = sin(time * 1.9 + pos.x * 70.0 + pos.z * 58.0 + pos.y * 22.0);
+        pos.x += sway * 0.28 * 0.017;
+        pos.z += sway * 0.18 * 0.017;
+        pos.y += sin(time * 2.6 + pos.x * 95.0) * 0.10 * 0.017;
+    }
+    fragPosition = (matModel * vec4(pos, 1.0)).xyz;
     fragNormal = normalize(mat3(matModel) * vertexNormal);
     fragColor = vertexColor;
-    gl_Position = mvp * vec4(vertexPosition, 1.0);
+    fragAnim = vertexTexCoord;
+    gl_Position = mvp * vec4(pos, 1.0);
 }
 )GLSL";
 
@@ -4448,6 +6450,7 @@ static const char* FOG_FRAGMENT_SHADER = R"GLSL(
 in vec3 fragPosition;
 in vec3 fragNormal;
 in vec4 fragColor;
+in vec2 fragAnim;
 uniform vec3 cameraPosition;
 uniform vec3 sunDirection;
 uniform sampler2D shadowMap;
@@ -4458,6 +6461,7 @@ uniform float fogDensity;
 uniform float fogTop;
 uniform float fogHeightFalloff;
 uniform float time;
+uniform float lightScale;
 // Luci finte (Fase G): massimo 16 luci puntiformi vicine alla camera/player
 uniform int lightCount;
 uniform vec3 lightPos[16];
@@ -4478,35 +6482,107 @@ void main()
     // alpha 255 = normale, alpha 200 = emissivo, alpha 140 = acqua.
     float alpha = fragColor.a;
     bool emissive = (alpha > 0.72 && alpha < 0.86);
+    bool windowGlow = (alpha > 0.72 && alpha < 0.765);
+    bool portalGlow = (alpha >= 0.765 && alpha < 0.805);
+    bool warmGlow = (alpha >= 0.805 && alpha < 0.845);
     bool glass = (alpha > 0.62 && alpha <= 0.72);
     bool foliage = (alpha >= 0.86 && alpha < 0.97);
     bool water = (alpha > 0.45 && alpha <= 0.62);
     bool voidPeak = (alpha <= 0.45);
+    bool animBanner = (fragAnim.x > 0.5 && fragAnim.x < 1.5);
+    bool animFall   = (fragAnim.x > 1.5 && fragAnim.x < 2.5);
+    bool animCloud  = (fragAnim.x > 2.5 && fragAnim.x < 3.5);
+    bool animLeaves = (fragAnim.x > 3.5 && fragAnim.x < 4.5);
+    if (animFall) water = true;
+    if (animLeaves) foliage = true;
 
-    // Adapter materiali v2: micro-voxel 0,5 cella, noise procedurale,
-    // scanalature micropixel (normal mapping), roughness e sporco.
+    // Adapter materiali prop: alpha = classe materiale (vedi faceColorKey).
+    // Pattern procedurali stabili in coordinate mondo/cella: venature legno,
+    // giunti pietra sfalsati, tegole a file, trama tessuto, metallo spazzolato,
+    // intonaco crepato, corda intrecciata. Niente texture esterne.
+    bool matWood    = (alpha > 0.972);
+    bool matStone   = (alpha > 0.955 && alpha <= 0.972);
+    bool matTile    = (alpha > 0.940 && alpha <= 0.955);
+    bool matFabric  = (alpha > 0.925 && alpha <= 0.940);
+    bool matMetal   = (alpha > 0.910 && alpha <= 0.925);
+    bool matRope    = (alpha > 0.880 && alpha <= 0.890);
+    bool matPlaster = (alpha > 0.865 && alpha <= 0.880);
     vec3 N = normalize(fragNormal);
-    vec3 micro = floor(fragPosition / 0.0085);
+    vec3 cellPos = fragPosition / 0.017;              // coordinate in celle
+    vec3 micro = floor(fragPosition / 0.0085);        // micro-voxel 0,5 cella
     float hash = fract(sin(dot(micro, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
     float hash2 = fract(sin(dot(floor(fragPosition / 0.034), vec3(26.651, 11.135, 83.211))) * 28001.8384);
+    float hashCell = fract(sin(dot(floor(cellPos), vec3(17.13, 41.7, 9.31))) * 24634.63);
+    // UV tangenti in celle, assi mondo: pattern coerenti sulle facce
+    vec2 uv = abs(N.x) > 0.5 ? cellPos.zy : (abs(N.z) > 0.5 ? cellPos.xy : cellPos.xz);
     vec3 tang = abs(N.y) > 0.8 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
     vec3 T = normalize(cross(tang, N));
     vec3 B = cross(N, T);
-    vec2 grooveUv = vec2(dot(fragPosition, T), dot(fragPosition, B)) / 0.017;
-    float groove = smoothstep(0.42, 0.5, abs(fract(grooveUv.x) - 0.5))
-                 * smoothstep(0.42, 0.5, abs(fract(grooveUv.y) - 0.5));
-    vec3 Nm = normalize(N + (T * (hash - 0.5) + B * (hash2 - 0.5)) * 0.10
+    float groove = smoothstep(0.42, 0.5, abs(fract(uv.x) - 0.5))
+                 * smoothstep(0.42, 0.5, abs(fract(uv.y) - 0.5));
+    float pattern = 1.0;      // moltiplicatore colore del pattern
+    float bumpAmt = 0.10;     // forza normal mapping micropixel
+    float roughness = water || glass ? 0.12 : (emissive ? 0.35 : 0.62 + hash2 * 0.33);
+    if (matWood) {
+        // Venature lungo la fibra + nodi occasionali + giunti assi ogni 3 celle
+        float grain = sin(uv.x * 22.0 + sin(uv.y * 2.6 + hashCell * 6.28) * 2.2);
+        float knot = smoothstep(0.92, 0.995, sin(uv.x * 3.1 + hashCell * 40.0)
+                                             * sin(uv.y * 3.7 - hashCell * 31.0));
+        float plank = smoothstep(0.46, 0.5, abs(fract(uv.y / 3.0) - 0.5));
+        pattern = 0.92 + grain * 0.040 - knot * 0.13 - plank * 0.07;
+        bumpAmt = 0.16; roughness = 0.72 + hash2 * 0.22;
+    } else if (matStone) {
+        // Corsi di blocchi sfalsati con malta scura nei giunti + crepe
+        float row = floor(uv.y / 2.0);
+        float jointY = smoothstep(0.44, 0.5, abs(fract(uv.y / 2.0) - 0.5));
+        float jointX = smoothstep(0.45, 0.5, abs(fract((uv.x + mod(row, 2.0) * 2.0) / 4.0) - 0.5));
+        float crack = smoothstep(0.965, 1.0, sin(uv.x * 5.3 + hashCell * 51.0)
+                                            * sin(uv.y * 6.1 - hashCell * 23.0));
+        pattern = 0.93 + hashCell * 0.10 - max(jointY, jointX) * 0.20 - crack * 0.22;
+        bumpAmt = 0.20; roughness = 0.86 + hash2 * 0.14;
+    } else if (matTile) {
+        // Tegole: file orizzontali con ombra sotto il bordo, colonne sfalsate
+        float rowF = fract(uv.y / 2.0);
+        float tileShade = 0.90 + 0.16 * smoothstep(0.0, 0.55, rowF);
+        float colJoint = smoothstep(0.44, 0.5, abs(fract((uv.x + floor(uv.y / 2.0)) / 2.0) - 0.5));
+        pattern = tileShade * (0.94 + hashCell * 0.10) - colJoint * 0.12;
+        bumpAmt = 0.18; roughness = 0.78 + hash2 * 0.18;
+    } else if (matFabric) {
+        // Trama tessuto a scacchiera micro + cuciture ogni 4 celle
+        float weave = mod(floor(uv.x * 2.0) + floor(uv.y * 2.0), 2.0);
+        float seam = smoothstep(0.47, 0.5, abs(fract(uv.x / 4.0) - 0.5));
+        pattern = 0.93 + weave * 0.07 - seam * 0.10;
+        bumpAmt = 0.08; roughness = 0.92;
+    } else if (matMetal) {
+        // Metallo spazzolato: striature fini, graffi rari, bassa roughness
+        float brush = sin(uv.x * 90.0 + hashCell * 20.0);
+        float scratch = smoothstep(0.985, 1.0, sin(uv.y * 7.0 + uv.x * 1.3 + hashCell * 67.0));
+        pattern = 0.96 + brush * 0.035 + scratch * 0.18;
+        bumpAmt = 0.06; roughness = 0.34 + hash2 * 0.22;
+    } else if (matRope) {
+        // Corda intrecciata diagonale / cuoio consumato
+        float braid = sin((uv.x + uv.y) * 18.0);
+        pattern = 0.88 + braid * 0.09;
+        bumpAmt = 0.14; roughness = 0.90;
+    } else if (matPlaster) {
+        // Intonaco: macchie grandi, crepe sottili, sporco a chiazze
+        float stain = sin(uv.x * 0.9 + hashCell * 12.0) * sin(uv.y * 1.1 - hashCell * 9.0);
+        float crack = smoothstep(0.975, 1.0, sin(uv.x * 4.7 + uv.y * 2.9 + hashCell * 43.0));
+        pattern = 0.96 + stain * 0.045 - crack * 0.20;
+        bumpAmt = 0.10; roughness = 0.88 + hash2 * 0.10;
+    }
+    vec3 Nm = normalize(N + (T * (hash - 0.5) + B * (hash2 - 0.5)) * bumpAmt
                         + T * (groove - 0.5) * 0.07);
-    float roughness = water || glass ? 0.12 : (emissive ? 0.35 : 0.55 + hash2 * 0.4);
     vec3 base = fragColor.rgb;
-    if (!water) base *= 0.94 + hash * 0.09 + hash2 * 0.05; // noise (non acqua: scacchiera)
-    base *= 0.985 + groove * 0.03;                        // scanalature
-    float dirt = smoothstep(0.72, 0.95, hash2) * roughness * 0.22;
+    if (!water) base *= (0.97 + hash * 0.035 + hash2 * 0.025) * pattern;
+    base *= 0.985 + groove * 0.03;                        // scanalature cella
+    float dirt = smoothstep(0.74, 0.96, hash2) * roughness * 0.20;
     base = mix(base, vec3(0.32, 0.24, 0.16), dirt);     // sporco roughness
     vec3 V = normalize(cameraPosition - fragPosition);
     vec3 sunDir = normalize(sunDirection);
     float diffuse = clamp(dot(Nm, sunDir), 0.0, 1.0);
-    float ao = 0.82 + 0.18 * clamp(N.y * 0.5 + 0.5, 0.0, 1.0); // AO adapter
+    float ao = 0.72 + 0.28 * clamp(N.y * 0.5 + 0.5, 0.0, 1.0); // AO adapter
+    if (matWood || matStone || matTile || matPlaster) ao *= 0.90 + pattern * 0.10; // AO giunti/venature
     ao *= 0.94 + groove * 0.06;
     // Soft directional shadow: shadow map PCF 3x3, sole lento dinamico
     float shadow = 1.0;
@@ -4522,10 +6598,12 @@ void main()
                 float d = texture(shadowMap, suv + vec2(float(dx), float(dy)) / 512.0).r;
                 lit += (sdepth - bias <= d) ? 1.0 : 0.0;
             }
-            shadow = mix(0.55, 1.0, lit / 9.0);
+            shadow = mix(0.34, 1.0, lit / 9.0);
         }
     }
-    base *= ao * (0.88 + diffuse * 0.20 * shadow);
+    // Hemisphere dungeon: cielo caldo dall'alto, rimbalzo viola freddo dal void
+    vec3 hemi = mix(vec3(0.62, 0.58, 0.78), vec3(1.08, 0.98, 0.82), clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
+    base *= ao * hemi * (0.74 + diffuse * 0.40 * shadow);
     // Specular da roughness + planar reflection approssimata acqua/vetri
     vec3 H = normalize(sunDir + V);
     float spec = pow(clamp(dot(Nm, H), 0.0, 1.0), mix(90.0, 8.0, roughness))
@@ -4576,22 +6654,87 @@ void main()
     }
 
     vec3 lit = base;
+    if (animBanner) {
+        // Pieghe morbide che viaggiano nel telo + emblema oro proceduralmente
+        // stabile sulle facce frontali; niente variazione per-pixel casuale.
+        float fold = sin(cellPos.x * 2.4 + cellPos.z * 2.4 - cellPos.y * 1.1 + time * 2.3);
+        lit *= 0.88 + fold * 0.10;
+        vec2 buv = abs(N.z) > 0.5 ? cellPos.xy : cellPos.zy;
+        float diamond = abs(fract(buv.x / 5.0) - 0.5) + abs(fract(buv.y / 7.0) - 0.5);
+        if (diamond < 0.16) lit = mix(lit, vec3(0.95, 0.72, 0.28), 0.75);
+    }
+    if (animFall) {
+        // Cascata voxel: striature verticali che scorrono verso il basso,
+        // schiuma luminosa in basso, riflesso cielo fresnel.
+        float streak = 0.5 + 0.5 * sin(cellPos.x * 5.1 + cellPos.z * 5.1
+                                       + cellPos.y * 2.2 - time * 7.0);
+        float streak2 = 0.5 + 0.5 * sin(cellPos.x * 11.0 - cellPos.z * 9.0
+                                        + cellPos.y * 4.0 - time * 11.0);
+        vec3 fallCol = mix(vec3(0.20, 0.58, 0.86), vec3(0.78, 0.94, 1.0),
+                           streak * 0.55 + streak2 * 0.30);
+        float foam = smoothstep(3.5, 0.0, cellPos.y);
+        lit = mix(fallCol, vec3(0.92, 0.98, 1.0), foam * 0.55);
+    }
+    if (animCloud) {
+        // Nuvola semitrasparente: rifrazione approssimata con fresnel,
+        // bordo luminoso verso il sole, interno viola-azzurro del void.
+        float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.0);
+        float sunSide = clamp(dot(N, sunDir) * 0.5 + 0.5, 0.0, 1.0);
+        vec3 cloudCol = mix(vec3(0.62, 0.64, 0.86), vec3(1.0, 0.98, 1.0),
+                            0.35 + sunSide * 0.45);
+        cloudCol = mix(cloudCol, vec3(0.78, 0.88, 1.0), fres * 0.55);
+        lit = cloudCol * (0.92 + hash2 * 0.10);
+    }
     if (emissive) {
-        // I materiali emissivi non ricevono ombra: restano luminosi e leggibili
-        lit = base * 1.12 + vec3(0.04);
+        // Gradiente interno stabile: centro/basso chiaro, bordi saturi.
+        // Coordinate cella deterministiche, nessuna variazione temporale.
+        vec2 glowUv = vec2(fract(uv.x), fract(cellPos.y));
+        float center = smoothstep(0.52, 0.04, abs(glowUv.x - 0.5));
+        float lower = smoothstep(1.0, 0.08, glowUv.y);
+        float core = center * (0.45 + 0.55 * lower);
+        if (windowGlow) {
+            vec3 edge = vec3(1.0, 0.52, 0.13);
+            vec3 mid = vec3(1.0, 0.72, 0.28);
+            vec3 hot = vec3(1.0, 0.93, 0.68);
+            lit = mix(edge, mid, smoothstep(0.0, 0.55, core));
+            lit = mix(lit, hot, smoothstep(0.48, 1.0, core));
+            lit *= 1.18;
+        } else if (portalGlow) {
+            float band = 0.5 + 0.5 * sin((cellPos.x * 0.72 + cellPos.y * 0.38) * 1.35);
+            vec3 edge = vec3(0.43, 0.16, 0.82);
+            vec3 mid = vec3(0.66, 0.34, 1.0);
+            vec3 hot = vec3(0.94, 0.78, 1.0);
+            lit = mix(edge, mid, 0.42 + 0.28 * band);
+            lit = mix(lit, hot, core * 0.14);
+            lit *= 1.22;
+        } else if (warmGlow) {
+            lit = mix(vec3(1.0, 0.48, 0.10), vec3(1.0, 0.88, 0.58), core) * 1.22;
+        } else {
+            lit = base * 1.35 + base * base * 0.35;
+        }
     } else {
-        // Bagliori colorati localizzati delle luci finte (somma additiva)
+        // Luce soffusa a gradiente: falloff smoothstep ampio, wrap diffuse
+        // per aloni su muri, spill maggiore su pavimenti/scale sotto la luce.
         vec3 acc = vec3(0.0);
         for (int i = 0; i < 16; i++) {
             if (i >= lightCount) break;
             vec3 d = lightPos[i] - fragPosition;
             float dl = length(d);
-            float att = clamp(1.0 - dl / max(lightRadius[i], 0.001), 0.0, 1.0);
-            att = att * att * att;
-            acc += lightColor[i] * att;
+            float x = clamp(1.0 - dl / max(lightRadius[i], 0.001), 0.0, 1.0);
+            float soft = x * x * (3.0 - 2.0 * x);
+            float att = soft * (0.68 + 0.32 * soft);
+            vec3 L = d / max(dl, 0.001);
+            float wrap = 0.34 + 0.66 * clamp(dot(N, L) * 0.5 + 0.5, 0.0, 1.0);
+            float floorSpill = (N.y > 0.65)
+                ? 0.82 + 0.48 * clamp((lightPos[i].y - fragPosition.y) / max(lightRadius[i], 0.001), 0.0, 1.0)
+                : 1.0;
+            float wallHalo = (abs(N.y) < 0.35) ? 1.12 : 1.0;
+            acc += lightColor[i] * att * wrap * floorSpill * wallHalo;
         }
-        lit = base * (1.0 + acc * 0.16);
+        lit = lit * (1.0 + acc * lightScale) + acc * lightScale * 0.18;
     }
+    // Soft clamp: aloni leggibili senza bruciare a bianco piatto.
+    lit = lit / (1.0 + max(lit - vec3(1.0), vec3(0.0)) * 0.38);
     lit = min(lit, vec3(1.0));
 
     // Stesso gradiente matematico dello sfondo void (render target
@@ -4599,15 +6742,15 @@ void main()
     // azzurro piatto, altrimenti la silhouette dei coni resta visibile.
     vec2 screenUv = gl_FragCoord.xy / vec2(1920.0, 1080.0);
     float bgT = 1.0 - screenUv.y;
-    vec3 bgTop = vec3(3.0, 7.0, 18.0) / 255.0;
+    vec3 bgTop = vec3(18.0, 10.0, 38.0) / 255.0;
     vec3 bgHorizon = fogColor;
-    vec3 bgBottom = vec3(5.0, 12.0, 26.0) / 255.0;
+    vec3 bgBottom = vec3(22.0, 12.0, 44.0) / 255.0;
     vec3 background = (bgT < 0.58)
         ? mix(bgTop, bgHorizon, pow(bgT / 0.58, 1.65))
         : mix(bgHorizon, bgBottom, pow((bgT - 0.58) / 0.42, 1.25));
     float haloDist = length((screenUv - vec2(0.5, 0.54)) * vec2(1920.0, 1080.0));
     float halo = clamp(1.0 - haloDist / 1382.0, 0.0, 1.0) * (42.0 / 255.0);
-    background = mix(background, vec3(82.0, 122.0, 158.0) / 255.0, halo);
+    background = mix(background, vec3(150.0, 104.0, 190.0) / 255.0, halo);
 
     if (voidPeak) {
         // Dissolvenza ampia per altezza: base completamente nel void,
@@ -4626,7 +6769,21 @@ void main()
     float drawFade = smoothstep(3.8, 5.9, dist);
     float fogFactor = clamp(max(max(distanceFog, drawFade), heightFog * 0.96) * wisps, 0.0, 0.98);
     vec3 color = mix(lit, background, fogFactor);
-    finalColor = vec4(color, 1.0);
+    // Color grading dungeon: saturazione controllata, caldo nelle luci,
+    // viola nelle ombre, vignetta leggera
+    float lum = dot(color, vec3(0.299, 0.587, 0.114));
+    color = mix(vec3(lum), color, 1.08);
+    color *= mix(vec3(0.96, 0.93, 1.05), vec3(1.04, 1.0, 0.94), smoothstep(0.15, 0.85, lum));
+    vec2 vigUv = gl_FragCoord.xy / vec2(1920.0, 1080.0) - 0.5;
+    color *= 1.0 - dot(vigUv, vigUv) * 0.42;
+    float outAlpha = 1.0;
+    if (animCloud) {
+        float fresA = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.0);
+        outAlpha = 0.27 + fresA * 0.30; // soft alpha, bordo piu' presente
+    } else if (animFall) {
+        outAlpha = 0.88;
+    }
+    finalColor = vec4(clamp(color, 0.0, 1.0), outAlpha);
 }
 )GLSL";
 
@@ -4673,8 +6830,12 @@ void main()
     float dist = length(cameraPosition - fragPosition);
     float fog = clamp(1.0 - exp(-pow(dist * 0.035, 2.0)), 0.0, 0.98);
     fog = max(fog, smoothstep(3.8, 5.9, dist));
-    vec3 color = mix(fragColor.rgb, vec3(42.0, 74.0, 108.0) / 255.0, fog);
-    finalColor = vec4(color, 1.0);
+    vec3 color = mix(fragColor.rgb, vec3(92.0, 62.0, 128.0) / 255.0, fog);
+    float lum = dot(color, vec3(0.299, 0.587, 0.114));
+    color = mix(vec3(lum), color, 1.12) * vec3(1.04, 1.0, 0.94);
+    vec2 vigUv = gl_FragCoord.xy / vec2(1920.0, 1080.0) - 0.5;
+    color *= 1.0 - dot(vigUv, vigUv) * 0.42;
+    finalColor = vec4(clamp(color, 0.0, 1.0), 1.0);
 }
 )GLSL";
 static const char* DEPTH_VERTEX_SHADER = R"GLSL(
@@ -4692,10 +6853,13 @@ void main() { finalColor = vec4(vec3(gl_FragCoord.z), 1.0); }
 // Box micro-voxel per scatter: centro locale in celle, dimensioni in celle.
 struct ScatterBox { float x,y,z,sx,sy,sz; Color color; float sway; };
 static void scatterVariantBoxes(uint8_t v, std::vector<ScatterBox>& out) {
+    auto snap8=[](float v){ return roundf(v*8.0f)/8.0f; };
     auto B=[&](float x,float y,float z,float sx,float sy,float sz,Color c,float sway){
-        out.push_back(ScatterBox{x,y,z,sx,sy,sz,c,sway}); };
-    Color g1={86,166,62,255}, g2={116,190,76,255}, g3={58,128,52,255};
-    Color stem={62,128,54,255}, wood={122,86,54,255}, stone={140,140,138,255};
+        // Scatter naturale sulla stessa griglia micro-voxel 1/8 dei prop piccoli.
+        out.push_back(ScatterBox{snap8(x),snap8(y),snap8(z),
+            std::max(0.125f,snap8(sx)),std::max(0.125f,snap8(sy)),std::max(0.125f,snap8(sz)),c,sway}); };
+    Color g1={64,140,50,255}, g2={96,168,58,255}, g3={40,104,42,255};
+    Color stem={48,110,46,255}, wood={112,76,44,255}, stone={132,120,108,255};
     switch(v){
       case 0: case 1: case 2: case 23: {
         float h=(v==1)?3.1f:((v==2)?2.2f:1.8f);
@@ -4764,7 +6928,25 @@ static Mesh buildScatterChunkMesh(int cx, int cz, int& outInstances) {
         if (inst.base.x < x0 || inst.base.x >= x1 || inst.base.z < z0 || inst.base.z >= z1) continue;
         outInstances++;
         boxes.clear(); scatterVariantBoxes(inst.variant, boxes);
-        for (const ScatterBox& b : boxes) {
+        // Lame/steli alti: segmenti 1/8 rastremati e sfalsati, non un palo unico.
+        std::vector<ScatterBox> expanded;
+        for (const ScatterBox& b0 : boxes) {
+            if (b0.sy > 1.25f && b0.sx <= 0.625f && b0.sz <= 0.625f && b0.sway > 0.0f) {
+                int seg = std::max(3, (int)roundf(b0.sy / 0.625f));
+                for (int i = 0; i < seg; i++) {
+                    float t = (float)i / (float)seg;
+                    ScatterBox b = b0;
+                    b.y = b0.y - b0.sy * 0.5f + b0.sy * (t + 0.5f / (float)seg);
+                    b.sy = b0.sy / (float)seg;
+                    float taper = 1.0f - t * 0.55f;
+                    b.sx = std::max(0.125f, roundf(b0.sx * taper * 8.0f) / 8.0f);
+                    b.sz = std::max(0.125f, roundf(b0.sz * taper * 8.0f) / 8.0f);
+                    b.x += roundf(t * t * 2.0f) / 8.0f;
+                    expanded.push_back(b);
+                }
+            } else expanded.push_back(b0);
+        }
+        for (const ScatterBox& b : expanded) {
             float cs = CUBE_SIZE * inst.scale;
             Vector3 c = { inst.base.x + b.x * cs, inst.base.y + b.y * cs, inst.base.z + b.z * cs };
             float hx = b.sx * cs * .5f, hy = b.sy * cs * .5f, hz = b.sz * cs * .5f;
@@ -4802,6 +6984,396 @@ static Mesh buildScatterChunkMesh(int cx, int cz, int& outInstances) {
         UploadMesh(&m,false);
     }
     return m;
+}
+
+
+// ----------------------------------------------------------------------------
+// Geometria prop piccoli: template voxelizzati a 1/8, LOD a 1/4.
+// Unita' locale = 1/8 di cella terreno. Le forme sono operazioni solide
+// (box/ellissoide/cilindro/cono) campionate sulla griglia micro-voxel:
+// niente sprite, niente modelli esterni. Facce esposte fuse con greedy
+// meshing per piano/colore/sway; mesh finali separate per chunk near/far.
+// ----------------------------------------------------------------------------
+struct SmallOp { int type; float x,y,z,sx,sy,sz; Color color; float sway; };
+static void smallPropOps(uint8_t v, std::vector<SmallOp>& out) {
+    auto B=[&](float x,float y,float z,float sx,float sy,float sz,Color c,float sw=0.0f){
+        out.push_back(SmallOp{0,x,y,z,sx,sy,sz,c,sw}); };
+    auto E=[&](float x,float y,float z,float rx,float ry,float rz,Color c,float sw=0.0f){
+        out.push_back(SmallOp{1,x,y,z,rx,ry,rz,c,sw}); };
+    auto C=[&](float x,float y,float z,float r,float h,Color c,float sw=0.0f){
+        out.push_back(SmallOp{2,x,y,z,r,h,r,c,sw}); };
+    auto K=[&](float x,float y,float z,float r0,float h,float r1,Color c,float sw=0.0f){
+        out.push_back(SmallOp{3,x,y,z,r0,h,r1,c,sw}); };
+    auto blade=[&](float x,float z,float h,float lean,Color c){
+        for(int i=0;i<4;i++){ float t=(float)i/4.0f;
+            B(x+lean*t*t, h*(t+0.125f), z, 2.0f-t, h/4.0f+0.5f, 2.0f-t, c, 1.0f); } };
+    auto flowerHead=[&](float y,Color petal){
+        for(int i=0;i<6;i++){ float a=i*1.047f;
+            E(cosf(a)*4.2f,y,sinf(a)*4.2f,3.2f,1.5f,3.2f,petal,1.0f); }
+        E(0,y+1.2f,0,2.6f,1.8f,2.6f,Color{250,214,92,255},1.0f);
+        E(0,y+2.4f,0,1.4f,1.0f,1.4f,Color{214,146,52,255},1.0f); };
+    Color leaf={62,142,54,255}, leafL={104,176,66,255}, leafD={38,104,46,255};
+    Color stem={48,112,48,255}, wood={126,84,48,255}, woodD={88,58,36,255};
+    Color stone={138,128,114,255}, stoneD={104,96,88,255}, iron={62,64,72,255};
+    Color brass={196,148,64,255}, clay={176,96,62,255};
+    switch(v){
+      case SP_CARROT:
+        E(0,1,0,7,2,7,Color{92,62,40,255}); K(0,4,0,4.2f,6,2.2f,Color{238,122,36,255});
+        C(0,4.5f,0,4.35f,1.1f,Color{196,88,30,255}); C(0,6.5f,0,3.2f,1.0f,Color{196,88,30,255});
+        for(int i=0;i<6;i++){ float a=i*1.047f; blade(cosf(a)*2.2f,sinf(a)*2.2f,13,cosf(a)*4.0f,(i%2)?leafL:leaf); }
+        break;
+      case SP_PUMPKIN:
+        E(0,7,0,9,7,9,Color{232,116,32,255});
+        for(int i=0;i<8;i++){ float a=i*0.785f;
+            B(cosf(a)*8.2f,7,sinf(a)*8.2f,2.2f,11,2.2f,Color{198,88,26,255}); }
+        E(0,13.5f,0,4,1.8f,4,Color{244,140,44,255});
+        B(0,15.5f,0,3,4,3,Color{74,112,48,255}); B(2,17.5f,0,4,2,2,Color{92,132,54,255});
+        break;
+      case SP_WHEAT:
+        for(int i=0;i<7;i++){ float x=(i%3-1)*4.0f,z=(i/3-1)*4.0f;
+            C(x,11,z,1.0f,22,Color{206,178,84,255},1.0f);
+            for(int g=0;g<5;g++) E(x+(g%2?2.0f:-2.0f),17+g*2.2f,z,2.2f,2.8f,2.2f,
+                (g%2)?Color{232,196,96,255}:Color{218,178,78,255},1.0f); }
+        break;
+      case SP_CABBAGE:
+        E(0,5,0,9,5,9,leafD); E(0,7,0,7.5f,5,7.5f,leaf);
+        for(int i=0;i<6;i++){ float a=i*1.047f; E(cosf(a)*6,8,sinf(a)*6,4,3,4,(i%2)?leafL:leaf); }
+        E(0,10,0,4.5f,3.5f,4.5f,Color{168,214,128,255}); E(0,12,0,2.5f,2,2.5f,Color{196,230,154,255});
+        break;
+      case SP_FLOWER_RED: case SP_FLOWER_YELLOW: case SP_FLOWER_PURPLE: case SP_FLOWER_PINK: {
+        Color petal = v==SP_FLOWER_RED?Color{218,62,58,255}:v==SP_FLOWER_YELLOW?Color{244,206,70,255}:
+                      v==SP_FLOWER_PURPLE?Color{156,94,216,255}:Color{242,136,186,255};
+        C(0,9,0,1.2f,18,stem,1.0f);
+        E(-4,7,0,4.5f,1.4f,2.4f,leafL,1.0f); E(4,10,1,4.5f,1.4f,2.4f,leaf,1.0f);
+        flowerHead(19,petal); break; }
+      case SP_GRASS: case SP_GRASS_TALL: case SP_DRY_GRASS: {
+        float h=v==SP_GRASS_TALL?24.0f:16.0f;
+        Color c=v==SP_DRY_GRASS?Color{198,170,94,255}:leaf;
+        for(int i=0;i<9;i++){ float a=i*0.698f;
+            blade(cosf(a)*4.5f,sinf(a)*4.5f,h*(0.72f+0.08f*(i%4)),cosf(a)*4.0f,(i%3==0)?leafL:c); }
+        break; }
+      case SP_FERN:
+        for(int i=0;i<7;i++){ float a=i*0.897f;
+            for(int s2=0;s2<4;s2++){ float r=2.5f+s2*3.0f;
+                E(cosf(a)*r,4+s2*3.2f,sinf(a)*r,3.4f-s2*0.4f,1.2f,3.4f-s2*0.4f,(s2%2)?leafL:leafD,1.0f); } }
+        break;
+      case SP_BUSH: case SP_BERRY_BUSH:
+        E(0,8,0,10,8,10,leafD,0.35f); E(-5,12,-3,7,6,7,leaf,0.35f);
+        E(5,13,3,7,6,7,leafL,0.35f); E(0,17,0,6,5,6,leaf,0.35f);
+        if(v==SP_BERRY_BUSH) for(int i=0;i<12;i++){ float a=i*1.7f;
+            E(cosf(a)*8.5f,8+(i%5)*3.0f,sinf(a)*8.5f,1.7f,1.7f,1.7f,Color{214,48,58,255},0.35f); }
+        break;
+      case SP_MUSHROOM: case SP_MUSHROOM_GLOW:
+        K(0,5,0,3.4f,10,2.4f,Color{238,226,200,255},0.2f);
+        E(0,12,0,8,4.5f,8,v==SP_MUSHROOM_GLOW?Color{84,224,204,255}:Color{206,58,52,255},0.2f);
+        E(-3,15,-2,2,1.2f,2,Color{248,240,220,255},0.2f); E(3.5f,14.5f,2,1.6f,1.1f,1.6f,Color{248,240,220,255},0.2f);
+        E(6,7,4,3.5f,2.5f,3.5f,v==SP_MUSHROOM_GLOW?Color{84,224,204,255}:Color{206,58,52,255},0.2f);
+        break;
+      case SP_STONES: case SP_MOSS_STONE:
+        E(-4,3,0,6,3.5f,5,stone); E(4.5f,4,2,5.5f,4.5f,5,stoneD); E(0,7,-2,4.5f,3,4,Color{158,150,138,255});
+        if(v==SP_MOSS_STONE){ E(-3,6.5f,0,5,1.6f,4,leaf); E(4,8,2,4,1.5f,3.5f,leafL); }
+        break;
+      case SP_LEAVES:
+        for(int i=0;i<9;i++){ float a=i*1.35f;
+            E(cosf(a)*(3+(i%3)*3),0.8f,sinf(a)*(3+(i%3)*3),3.6f,0.9f,2.6f,
+              (i%3==0)?Color{214,160,64,255}:(i%3==1)?Color{196,116,52,255}:Color{168,92,44,255}); }
+        break;
+      case SP_TWIG:
+        for(int i=0;i<7;i++) B(-9+i*3,1.2f,(i%2)*2.0f-1,3.6f,2.2f,2.2f,woodD);
+        B(2,3,2,2,5,2,wood); B(5,5,3,5,2,2,wood);
+        break;
+      case SP_MOSS:
+        for(int i=0;i<8;i++){ float a=i*1.13f;
+            E(cosf(a)*(2+(i%3)*3),1.0f,sinf(a)*(2+(i%3)*3),4.2f,1.3f,3.6f,(i%2)?leafL:leaf); }
+        break;
+      case SP_LANTERN:
+        C(0,1,0,5.5f,2,iron); C(0,3,0,4.6f,2,brass);
+        C(0,10,0,4.2f,12,Color{255,196,96,255},0.25f);
+        E(0,10,0,2.4f,4.2f,2.4f,Color{255,232,160,255},0.25f);
+        for(int i=0;i<4;i++){ float a=i*1.571f+0.785f;
+            B(cosf(a)*4.8f,10,sinf(a)*4.8f,1.8f,14,1.8f,iron,0.25f); }
+        C(0,17,0,5.8f,2,iron); K(0,20,0,5.8f,4,2.2f,iron);
+        for(int i=0;i<5;i++){ float a=3.14159f*(float)i/4.0f;
+            B(cosf(a)*4.5f,22+sinf(a)*4.5f,0,1.8f,1.8f,1.8f,iron,0.25f); }
+        break;
+      case SP_TORCH:
+        C(0,8,0,2.2f,16,woodD); C(0,13,0,3.0f,3,Color{150,104,62,255});
+        E(0,18,0,3.8f,5.5f,3.8f,Color{244,128,36,255},0.6f);
+        E(0,20,0,2.3f,4.2f,2.3f,Color{255,196,72,255},0.6f);
+        E(0,22.5f,0,1.2f,2.6f,1.2f,Color{255,236,160,255},0.6f);
+        break;
+      case SP_CANDLE:
+        C(0,1,0,5,2,brass); C(0,7,0,3.2f,12,Color{244,234,210,255});
+        E(2.8f,10,1,1.4f,3.5f,1.4f,Color{244,234,210,255});
+        B(0,13.5f,0,1,2,1,iron);
+        E(0,17,0,2.2f,4.2f,2.2f,Color{255,196,72,255},0.7f);
+        E(0,18.5f,0,1.1f,2.6f,1.1f,Color{255,240,176,255},0.7f);
+        break;
+      case SP_BOTTLE: case SP_POTION: {
+        Color glass=v==SP_POTION?Color{178,82,226,255}:Color{62,142,112,255};
+        C(0,6,0,4.6f,12,glass); K(0,14,0,4.6f,4,1.8f,glass);
+        C(0,18,0,1.8f,5,glass); C(0,21,0,2.1f,2.5f,Color{190,150,96,255});
+        B(0,7,-4.2f,5.5f,6,1.2f,Color{240,226,192,255});
+        E(-2,8,-3.5f,1.2f,4,1.2f,Color{220,248,238,255});
+        break; }
+      case SP_JAR:
+        E(0,7,0,6.2f,7,6.2f,clay); C(0,13.5f,0,4.4f,3,clay);
+        C(0,15.5f,0,5.0f,2,woodD); E(0,17,0,2,1.6f,2,brass);
+        B(0,7,-5.8f,6,5,1.2f,Color{232,204,164,255});
+        break;
+      case SP_BOOKS: {
+        Color cov[3]={{168,52,58,255},{52,96,160,255},{64,140,92,255}};
+        for(int i=0;i<3;i++){ float x=(i-1)*4.6f;
+            B(x,7,(i%2)*1.5f,4.2f,14-i*1.5f,10,cov[i]);
+            B(x,7,(i%2)*1.5f-5.2f,3.4f,12-i*1.5f,1.0f,Color{244,236,214,255});
+            B(x,11,(i%2)*1.5f,4.5f,1.4f,10.4f,brass); }
+        break; }
+      case SP_TOOL:
+        for(int i=0;i<7;i++) B(-6+i*2.0f,2+i*2.4f,0,2.6f,3.4f,2.6f,wood);
+        B(7,18,0,11,2.6f,2.6f,iron); B(11,16,0,2.6f,6,2.6f,iron); B(3,16,0,2.6f,6,2.6f,iron);
+        break;
+      case SP_PRODUCE_CRATE: case SP_CRATE:
+        B(0,6,0,17,12,13,wood);
+        for(int sx=-1;sx<=1;sx+=2) for(int sz=-1;sz<=1;sz+=2)
+            B(sx*8,6,sz*6,2.4f,13,2.4f,woodD);
+        B(0,11.5f,-6.2f,17.6f,2.2f,1.8f,woodD); B(0,2,-6.2f,17.6f,2.2f,1.8f,woodD);
+        for(int i=0;i<5;i++) B(-6+i*3,6,-6.4f,1.8f,10,1.2f,(i%2)?woodD:wood);
+        if(v==SP_PRODUCE_CRATE) for(int i=0;i<8;i++)
+            E(-6+(i%4)*4.0f,13.5f,-3+(i/4)*6.0f,2.7f,2.7f,2.7f,
+              (i%3==0)?Color{214,52,52,255}:(i%3==1)?Color{244,170,52,255}:leafL);
+        break;
+      case SP_SACK:
+        E(0,7,0,8,7.5f,7,Color{196,168,124,255}); E(0,13,0,5,4,4.5f,Color{210,182,138,255});
+        C(0,15.5f,0,3.4f,2.2f,Color{150,104,62,255}); E(0,18,0,3,2.6f,3,Color{196,168,124,255});
+        B(0,8,-6.8f,7,5,1.2f,Color{168,64,58,255});
+        break;
+      case SP_BARREL:
+        C(0,3,0,7.2f,6,wood); C(0,9,0,8.6f,7,wood); C(0,15,0,7.2f,6,wood);
+        C(0,18.5f,0,7.4f,1.6f,woodD);
+        C(0,4,0,7.7f,1.8f,iron); C(0,14,0,8.1f,1.8f,iron);
+        for(int i=0;i<6;i++){ float a=i*1.047f; B(cosf(a)*8.2f,9,sinf(a)*8.2f,1.6f,16,1.6f,woodD); }
+        break;
+      case SP_CRYSTAL_CYAN: case SP_CRYSTAL_PURPLE: {
+        Color cr=v==SP_CRYSTAL_CYAN?Color{84,224,232,255}:Color{178,102,248,255};
+        E(0,2,0,8,2.5f,7,stoneD);
+        for(int i=0;i<5;i++){ float x=(i%3-1)*4.5f,z=(i/3)*4.0f-2,h=10+(i%3)*4;
+            for(int s2=0;s2<4;s2++){ float t=s2/4.0f;
+                E(x+(i-2)*t*1.8f,3+h*(t+0.125f),z,3.4f-t*2.2f,h/4.0f,3.4f-t*2.2f,cr); } }
+        break; }
+      case SP_FLOWER_POT:
+        K(0,5,0,4.2f,10,6.2f,clay); C(0,10.5f,0,6.8f,2.4f,Color{196,110,72,255});
+        C(0,11.5f,0,5.8f,1.4f,Color{92,62,40,255});
+        C(0,15,0,1.1f,8,stem,0.7f); E(-3.5f,15,0,3.8f,1.3f,2.2f,leafL,0.7f);
+        flowerHead(20,Color{242,136,186,255});
+        break;
+      case SP_BUCKET:
+        K(0,6,0,5.2f,12,7.0f,Color{128,136,144,255});
+        C(0,12.5f,0,7.3f,1.8f,iron); C(0,11.8f,0,6.2f,1.2f,Color{72,164,220,255});
+        for(int i=0;i<7;i++){ float a=3.14159f*(float)i/6.0f;
+            B(cosf(a)*6.8f,13+sinf(a)*6.0f,0,1.6f,1.6f,1.6f,iron); }
+        break;
+      case SP_ROPE:
+        for(int layer=0;layer<3;layer++) for(int i=0;i<10;i++){ float a=i*0.628f;
+            E(cosf(a)*5.5f,1.8f+layer*3.0f,sinf(a)*5.5f,2.6f,1.8f,2.6f,
+              (i%2)?Color{190,156,104,255}:Color{164,128,82,255}); }
+        for(int i=0;i<4;i++) B(7+i*2.4f,1.5f,4+i*1.2f,3,2,2,Color{190,156,104,255});
+        break;
+      case SP_BREAD:
+        E(0,4.5f,0,9,4.5f,5.5f,Color{216,156,76,255});
+        E(0,7.5f,0,7.5f,2.6f,4.5f,Color{232,178,96,255});
+        for(int i=0;i<3;i++) B(-4+i*4.0f,9.2f,0,1.6f,1.2f,6.5f,Color{248,220,168,255});
+        break;
+      case SP_REEDS:
+        for(int i=0;i<8;i++){ float x=(i%4-1.5f)*3.4f,z=(i/4-0.5f)*4.0f;
+            C(x,13,z,1.0f,26,Color{92,156,84,255},1.0f);
+            if(i%2==0) C(x,28,z,1.9f,7,Color{128,92,58,255},1.0f);
+            else blade(x,z,24,x*0.5f,leafL); }
+        break;
+      case SP_CLOVER:
+        for(int i=0;i<5;i++){ float x=(i%3-1)*4.0f,z=(i/3)*4.0f-2;
+            C(x,5,z,0.8f,10,stem,1.0f);
+            for(int j=0;j<3;j++){ float a=j*2.094f;
+                E(x+cosf(a)*2.6f,10.5f,z+sinf(a)*2.6f,2.8f,1.2f,2.8f,(j%2)?leafL:leaf,1.0f); } }
+        break;
+      case SP_SEEDLING:
+        E(0,1,0,6,1.8f,6,Color{92,62,40,255}); C(0,6,0,1.1f,12,stem,1.0f);
+        E(-4,12,0,4.6f,1.5f,2.6f,leafL,1.0f); E(4,14,1,4.6f,1.5f,2.6f,leaf,1.0f);
+        E(0,16,-3,3.2f,1.4f,4.2f,leafL,1.0f);
+        break;
+      default:
+        E(0,6,0,6,6,6,leaf); break;
+    }
+}
+struct SmallFace {
+    float c[4][3]; Color color; float sway; float shade;
+};
+static std::vector<SmallFace> gSmallTemplateNear[SP_VARIANT_COUNT];
+static std::vector<SmallFace> gSmallTemplateFar[SP_VARIANT_COUNT];
+static bool gSmallTemplatesBuilt = false;
+static bool smallOpContains(const SmallOp& o,float x,float y,float z){
+    float dx=x-o.x,dy=y-o.y,dz=z-o.z;
+    if(o.type==0) return fabsf(dx)<=o.sx*0.5f && fabsf(dy)<=o.sy*0.5f && fabsf(dz)<=o.sz*0.5f;
+    if(o.type==1){ float q=(dx*dx)/(o.sx*o.sx)+(dy*dy)/(o.sy*o.sy)+(dz*dz)/(o.sz*o.sz); return q<=1.0f; }
+    if(o.type==2) return fabsf(dy)<=o.sy*0.5f && dx*dx+dz*dz<=o.sx*o.sx;
+    float t=std::clamp((y-(o.y-o.sy*0.5f))/std::max(0.001f,o.sy),0.0f,1.0f);
+    float r=o.sx+(o.sz-o.sx)*t;
+    return fabsf(dy)<=o.sy*0.5f && dx*dx+dz*dz<=r*r;
+}
+static std::vector<SmallFace> buildSmallTemplate(uint8_t variant,int div){
+    std::vector<SmallOp> ops; smallPropOps(variant,ops);
+    float mn[3]={1e9f,0.0f,1e9f},mx[3]={-1e9f,0.0f,-1e9f};
+    for(const SmallOp&o:ops){
+        float rx=(o.type==0)?o.sx*0.5f:std::max(o.sx,o.sz);
+        float rz=(o.type==0)?o.sz*0.5f:std::max(o.sx,o.sz);
+        float ry=(o.type==1)?o.sy:o.sy*0.5f;
+        mn[0]=std::min(mn[0],o.x-rx); mx[0]=std::max(mx[0],o.x+rx);
+        mn[2]=std::min(mn[2],o.z-rz); mx[2]=std::max(mx[2],o.z+rz);
+        mx[1]=std::max(mx[1],o.y+ry);
+    }
+    int step=(div==SMALL_PROP_DIV)?1:2; // 1/8 perto, 1/4 LOD
+    int org[3]={(int)floorf(mn[0]),0,(int)floorf(mn[2])};
+    int dim[3]={(int)ceilf((mx[0]-org[0])/step),(int)ceilf(mx[1]/step),(int)ceilf((mx[2]-org[2])/step)};
+    struct Cell{bool solid=false;Color color{0,0,0,255};float sway=0;};
+    std::vector<Cell> cells((size_t)dim[0]*dim[1]*dim[2]);
+    auto cidx=[&](int x,int y,int z){return ((size_t)y*dim[2]+z)*dim[0]+x;};
+    for(int y=0;y<dim[1];y++)for(int z=0;z<dim[2];z++)for(int x=0;x<dim[0];x++){
+        float px=org[0]+(x+0.5f)*step,py=(y+0.5f)*step,pz=org[2]+(z+0.5f)*step;
+        Cell cell;
+        for(const SmallOp&o:ops) if(smallOpContains(o,px,py,pz)){
+            cell.solid=true;cell.color=o.color;cell.sway=o.sway; }
+        cells[cidx(x,y,z)]=cell;
+    }
+    std::vector<SmallFace> faces;
+    static const int dirs[6][3]={{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+    static const float shades[6]={0.88f,0.78f,1.0f,0.55f,0.92f,0.82f};
+    // Greedy por eixo/direcao/plano, retangulos do mesmo colore/sway.
+    for(int axis=0;axis<3;axis++) for(int sgn=-1;sgn<=1;sgn+=2){
+        int dirIdx=axis*2+(sgn>0?0:1);
+        int uAxis=(axis==0)?2:0, vAxis=(axis==1)?2:1;
+        for(int plane=0;plane<dim[axis];plane++){
+            std::vector<int> grid((size_t)dim[uAxis]*dim[vAxis],-1);
+            for(int v=0;v<dim[vAxis];v++)for(int u=0;u<dim[uAxis];u++){
+                int co[3]; co[axis]=plane; co[uAxis]=u; co[vAxis]=v;
+                if(!cells[cidx(co[0],co[1],co[2])].solid) continue;
+                int nc[3]={co[0]+dirs[dirIdx][0],co[1]+dirs[dirIdx][1],co[2]+dirs[dirIdx][2]};
+                bool exposed=nc[0]<0||nc[1]<0||nc[2]<0||nc[0]>=dim[0]||nc[1]>=dim[1]||nc[2]>=dim[2]
+                    ||!cells[cidx(nc[0],nc[1],nc[2])].solid;
+                if(exposed) grid[(size_t)v*dim[uAxis]+u]=(int)cidx(co[0],co[1],co[2]);
+            }
+            std::vector<uint8_t> used(grid.size(),0);
+            for(int v=0;v<dim[vAxis];v++)for(int u=0;u<dim[uAxis];u++){
+                size_t gi=(size_t)v*dim[uAxis]+u;
+                if(grid[gi]<0||used[gi]) continue;
+                const Cell& cell=cells[grid[gi]];
+                int w=1;
+                while(u+w<dim[uAxis]){ size_t ni=(size_t)v*dim[uAxis]+u+w;
+                    if(used[ni]||grid[ni]<0)break;
+                    const Cell& n=cells[grid[ni]];
+                    if(n.color.r!=cell.color.r||n.color.g!=cell.color.g||n.color.b!=cell.color.b||n.sway!=cell.sway)break;
+                    w++; }
+                int h=1; bool grow=true;
+                while(v+h<dim[vAxis]&&grow){
+                    for(int uu=u;uu<u+w;uu++){ size_t ni=(size_t)(v+h)*dim[uAxis]+uu;
+                        if(used[ni]||grid[ni]<0){grow=false;break;}
+                        const Cell& n=cells[grid[ni]];
+                        if(n.color.r!=cell.color.r||n.color.g!=cell.color.g||n.color.b!=cell.color.b||n.sway!=cell.sway){grow=false;break;} }
+                    if(grow)h++;
+                }
+                for(int vv=v;vv<v+h;vv++)for(int uu=u;uu<u+w;uu++)used[(size_t)vv*dim[uAxis]+uu]=1;
+                float lo[3],hi[3];
+                lo[axis]=(sgn>0)?org[axis]+(plane+1)*step:org[axis]+plane*step;
+                if(axis==1)lo[axis]=(sgn>0)?(plane+1)*step:plane*step;
+                hi[axis]=lo[axis];
+                lo[uAxis]=org[uAxis]+u*step; hi[uAxis]=org[uAxis]+(u+w)*step;
+                lo[vAxis]=(vAxis==1)?v*step:org[vAxis]+v*step;
+                hi[vAxis]=(vAxis==1)?(v+h)*step:org[vAxis]+(v+h)*step;
+                static const float unit[6][4][3]={
+                    {{1,0,1},{1,0,0},{1,1,0},{1,1,1}},
+                    {{0,0,0},{0,0,1},{0,1,1},{0,1,0}},
+                    {{0,1,1},{1,1,1},{1,1,0},{0,1,0}},
+                    {{0,0,0},{1,0,0},{1,0,1},{0,0,1}},
+                    {{0,0,1},{1,0,1},{1,1,1},{0,1,1}},
+                    {{1,0,0},{0,0,0},{0,1,0},{1,1,0}}};
+                SmallFace f; f.color=cell.color; f.sway=cell.sway;
+                float contact=0.74f+0.26f*std::clamp(lo[1]/12.0f,0.0f,1.0f);
+                f.shade=shades[dirIdx]*contact;
+                for(int k=0;k<4;k++)for(int a=0;a<3;a++)
+                    f.c[k][a]=unit[dirIdx][k][a]>0.5f?hi[a]:lo[a];
+                faces.push_back(f);
+            }
+        }
+    }
+    return faces;
+}
+static void buildSmallTemplates(){
+    if(gSmallTemplatesBuilt)return;
+    for(int v=0;v<SP_VARIANT_COUNT;v++){
+        gSmallTemplateNear[v]=buildSmallTemplate((uint8_t)v,SMALL_PROP_DIV);
+        gSmallTemplateFar[v]=buildSmallTemplate((uint8_t)v,SMALL_PROP_LOD_DIV);
+    }
+    gSmallTemplatesBuilt=true;
+}
+struct SmallChunkMeshes{
+    std::vector<Mesh> nearMeshes,farMeshes;
+    int nearInstances=0,farInstances=0;
+    long nearVertices=0,farVertices=0,nearQuads=0,farQuads=0;
+};
+static Mesh uploadSmallMesh(std::vector<float>&verts,std::vector<float>&norms,
+                            std::vector<float>&uvs,std::vector<unsigned char>&cols,
+                            std::vector<unsigned short>&idxs){
+    Mesh m={0};
+    if(verts.empty())return m;
+    m.vertexCount=(int)(verts.size()/3); m.triangleCount=(int)(idxs.size()/3);
+    m.vertices=(float*)MemAlloc(verts.size()*sizeof(float));memcpy(m.vertices,verts.data(),verts.size()*sizeof(float));
+    m.normals=(float*)MemAlloc(norms.size()*sizeof(float));memcpy(m.normals,norms.data(),norms.size()*sizeof(float));
+    m.texcoords=(float*)MemAlloc(uvs.size()*sizeof(float));memcpy(m.texcoords,uvs.data(),uvs.size()*sizeof(float));
+    m.colors=(unsigned char*)MemAlloc(cols.size());memcpy(m.colors,cols.data(),cols.size());
+    m.indices=(unsigned short*)MemAlloc(idxs.size()*sizeof(unsigned short));memcpy(m.indices,idxs.data(),idxs.size()*sizeof(unsigned short));
+    UploadMesh(&m,false); return m;
+}
+static void buildSmallChunkMeshes(int cx,int cz,SmallChunkMeshes&out){
+    buildSmallTemplates();
+    float x0=cx*CHUNK_SIZE*CUBE_SIZE,x1=x0+CHUNK_SIZE*CUBE_SIZE;
+    float z0=cz*CHUNK_SIZE*CUBE_SIZE,z1=z0+CHUNK_SIZE*CUBE_SIZE;
+    for(int lod=0;lod<2;lod++){
+        std::vector<float>verts,norms,uvs;std::vector<unsigned char>cols;std::vector<unsigned short>idxs;
+        auto flush=[&](){
+            if(verts.empty())return;
+            Mesh m=uploadSmallMesh(verts,norms,uvs,cols,idxs);
+            (lod==0?out.nearMeshes:out.farMeshes).push_back(m);
+            verts.clear();norms.clear();uvs.clear();cols.clear();idxs.clear();
+        };
+        for(const SmallPropInstance&inst:gSmallProps){
+            if(inst.base.x<x0||inst.base.x>=x1||inst.base.z<z0||inst.base.z>=z1)continue;
+            if(lod==0)out.nearInstances++;else out.farInstances++;
+            const std::vector<SmallFace>&tpl=(lod==0)?gSmallTemplateNear[inst.variant]:gSmallTemplateFar[inst.variant];
+            float unit=CUBE_SIZE*inst.scale/(float)SMALL_PROP_DIV;
+            for(const SmallFace&f:tpl){
+                if((int)(verts.size()/12)>=14000)flush(); // split indici 16-bit
+                unsigned short baseIdx=(unsigned short)(verts.size()/3);
+                const int order[6]={0,1,2,0,2,3};
+                for(int k=0;k<6;k++)idxs.push_back(baseIdx+(unsigned short)order[k]);
+                float noise=0.95f+0.10f*hash3D((int)(f.c[0][0]*2),(int)(f.c[0][1]*2),(int)(f.c[0][2]*2),gWorldSeed+inst.variant*131u);
+                for(int k=0;k<4;k++){
+                    float lx=f.c[k][0],ly=f.c[k][1],lz=f.c[k][2],rx=lx,rz=lz;
+                    if(inst.rot==1){rx=lz;rz=-lx;}else if(inst.rot==2){rx=-lx;rz=-lz;}else if(inst.rot==3){rx=-lz;rz=lx;}
+                    verts.push_back(inst.base.x+rx*unit);
+                    verts.push_back(inst.base.y+ly*unit);
+                    verts.push_back(inst.base.z+rz*unit);
+                    norms.push_back(inst.base.x);norms.push_back(inst.base.y);norms.push_back(inst.base.z);
+                    uvs.push_back(inst.phase);
+                    uvs.push_back(std::clamp(ly/24.0f,0.0f,1.0f)*f.sway);
+                    cols.push_back((unsigned char)std::clamp(f.color.r*f.shade*noise,0.0f,255.0f));
+                    cols.push_back((unsigned char)std::clamp(f.color.g*f.shade*noise,0.0f,255.0f));
+                    cols.push_back((unsigned char)std::clamp(f.color.b*f.shade*noise,0.0f,255.0f));
+                    cols.push_back(255);
+                }
+                if(lod==0){out.nearVertices+=4;out.nearQuads++;}
+                else{out.farVertices+=4;out.farQuads++;}
+            }
+        }
+        flush();
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -4924,6 +7496,7 @@ int main(int argc, char** argv) {
 
 
     bool autotestSpotView = false;
+    Vector2 autotestPropSpot{0,0}; bool autotestPropSpotOk=false;
     if (autotest && autotestView) {
         Vector2 spot{0,0}; float off = 0.0f; bool haveSpot = false;
         if (strcmp(autotestView,"grove")==0 && !gVegClusters.empty()) {
@@ -4934,6 +7507,29 @@ int main(int argc, char** argv) {
             spot = gBridgeSpots[0]; off = 24.0f; haveSpot = true;
         } else if (strcmp(autotestView,"water")==0 && !gLakeSpots.empty()) {
             spot = gBridgeSpots.empty() ? gLakeSpots[0] : gBridgeSpots[0]; off = 29.0f; haveSpot = true;
+        } else if (strcmp(autotestView,"garden")==0 && gGardenSpotOk) { spot=gGardenSpot; off=18.0f; haveSpot=true;
+        } else if (strcmp(autotestView,"village")==0 && gDetailVillageSpotOk) { spot=gDetailVillageSpot; off=30.0f; haveSpot=true;
+        } else if (strcmp(autotestView,"house")==0 && gHutSpotOk) { spot=gHutSpot; off=17.0f; haveSpot=true;
+        } else if (strcmp(autotestView,"stall")==0 && gStallSpotOk) { spot=gStallSpot; off=15.0f; haveSpot=true;
+        } else if (strcmp(autotestView,"well")==0 && gWellSpotOk) { spot=gWellSpot; off=15.0f; haveSpot=true;
+        } else if (strcmp(autotestView,"tent")==0 && gTentSpotOk) { spot=gTentSpot; off=16.0f; haveSpot=true;
+        } else if (strcmp(autotestView,"oven")==0 && gOvenSpotOk) { spot=gOvenSpot; off=14.0f; haveSpot=true;
+        } else if (strcmp(autotestView,"statue")==0 && gStatueSpotOk) { spot=gStatueSpot; off=16.0f; haveSpot=true;
+        } else if (strcmp(autotestView,"arch")==0 && gArchSpotOk) { spot=gArchSpot; off=19.0f; haveSpot=true;
+        } else if (strcmp(autotestView,"altar")==0 && gAltarSpotOk) { spot=gAltarSpot; off=19.0f; haveSpot=true;
+        } else if (strcmp(autotestView,"mine")==0 && gMineSpotOk) { spot=gMineSpot; off=17.0f; haveSpot=true;
+        } else if (strcmp(autotestView,"portal")==0 && gPortalSiteOk) { spot=gPortalSite; off=34.0f; haveSpot=true;
+        } else if (strcmp(autotestView,"portalclose")==0 && gPortalSiteOk) { spot=gPortalSite; off=24.0f; haveSpot=true;
+        } else if (strcmp(autotestView,"ruinsentrance")==0 && !gDungeonEntrances.empty()) {
+            spot=Vector2{gDungeonEntrances[0].x,gDungeonEntrances[0].z}; off=30.0f; haveSpot=true;
+        } else if (strcmp(autotestView,"dungeontour")==0 && !gDungeonEntrances.empty()) {
+            spot=Vector2{gDungeonEntrances[0].x,gDungeonEntrances[0].z}; off=30.0f; haveSpot=true;
+        } else if (strcmp(autotestView,"biometour")==0 && !gDungeonEntrances.empty()) {
+            int idx=0; for(int i=0;i<(int)gDungeonEntrances.size();i++) if(gDungeonEntrances[i].kind==1) idx=i;
+            spot=Vector2{gDungeonEntrances[idx].x,gDungeonEntrances[idx].z}; off=30.0f; haveSpot=true;
+        } else if (strcmp(autotestView,"forestentrance")==0 || strcmp(autotestView,"mountainentrance")==0 || strcmp(autotestView,"celestialentrance")==0) {
+            int want=strcmp(autotestView,"forestentrance")==0?1:(strcmp(autotestView,"mountainentrance")==0?2:3);
+            for(auto&e:gDungeonEntrances) if(e.kind==want){spot=Vector2{e.x,e.z};off=30.0f;haveSpot=true;}
         }
         if (haveSpot) {
             for (int a = 0; a < 16 && !autotestSpotView; a++) {
@@ -4943,13 +7539,15 @@ int main(int argc, char** argv) {
                 size_t idx = mapIdx(x, z);
                 if (shapeMask[idx] < 0.86f || terrainTopBlock(x, z) != SLOPE) continue;
                 bool clear = true;
-                for (int dz2 = -5; dz2 <= 5 && clear; dz2++) for (int dx2 = -5; dx2 <= 5; dx2++)
+                int clearR = (off < 26.0f) ? 2 : 5;
+                for (int dz2 = -clearR; dz2 <= clearR && clear; dz2++) for (int dx2 = -clearR; dx2 <= clearR; dx2++)
                     if (decoOccupancy[mapIdx(x + dx2, z + dz2)]) clear = false;
                 if (!clear) continue;
                 startNode = Vector2{(float)x, (float)z};
                 autotestSpawnHeight = heightMap[idx];
                 autotestSpotView = true;
             }
+            autotestPropSpot = spot; autotestPropSpotOk = autotestSpotView;
             printf("AUTOTEST_SPOT %s spot=%.0f,%.0f spawn=%.0f,%.0f ok=%d scatter=%d\n",
                    autotestView, spot.x, spot.y, startNode.x, startNode.y,
                    autotestSpotView ? 1 : 0, (int)gScatter.size());
@@ -4998,7 +7596,7 @@ int main(int argc, char** argv) {
         material.shader = fogShader;
         fogCameraLoc = GetShaderLocation(fogShader, "cameraPosition");
         fogTimeLoc = GetShaderLocation(fogShader, "time");
-        float fogColor[3] = { 42.0f / 255.0f, 74.0f / 255.0f, 108.0f / 255.0f };
+        float fogColor[3] = { 92.0f / 255.0f, 62.0f / 255.0f, 128.0f / 255.0f };
         float fogDensity = FOG_DISTANCE_DENSITY;
         float fogTop = FOG_TOP_Y;
         float fogHeightFalloff = FOG_HEIGHT_FALLOFF;
@@ -5036,6 +7634,20 @@ int main(int argc, char** argv) {
     for (int cz=0;cz<CHUNKS_Z;cz++) for(int cx=0;cx<CHUNKS_X;cx++)
         scatterMeshes[(size_t)cz*CHUNKS_X+cx] = buildScatterChunkMesh(cx,cz,scatterChunkInstances[(size_t)cz*CHUNKS_X+cx]);
     printf("SCATTER instances=%d\n", (int)gScatter.size());
+    // Prop piccoli 1/8: mesh near/far per chunk, template greedy in cache.
+    std::vector<SmallChunkMeshes> smallMeshes((size_t)CHUNKS_X * CHUNKS_Z);
+    long smallNearVerts=0,smallFarVerts=0,smallNearQuads=0,smallFarQuads=0;
+    for (int cz=0;cz<CHUNKS_Z;cz++) for(int cx=0;cx<CHUNKS_X;cx++) {
+        SmallChunkMeshes& sm=smallMeshes[(size_t)cz*CHUNKS_X+cx];
+        buildSmallChunkMeshes(cx,cz,sm);
+        smallNearVerts+=sm.nearVertices; smallFarVerts+=sm.farVertices;
+        smallNearQuads+=sm.nearQuads; smallFarQuads+=sm.farQuads;
+    }
+    printf("SMALLPROPS instances=%d anchors=%d near_quads=%ld near_vertices=%ld far_quads=%ld far_vertices=%ld\n",
+           (int)gSmallProps.size(),(int)gDetailAnchors.size(),smallNearQuads,smallNearVerts,smallFarQuads,smallFarVerts);
+    printf("SMALLPROP_COUNTS");
+    for(int v=0;v<SP_VARIANT_COUNT;v++) printf(" %d:%d",v,gSmallPropCounts[v]);
+    printf("\n"); fflush(stdout);
 
     // Personaggio allo spawn: due cubi blu impilati (uno sopra l'altro),
     // grandi come un voxel. position = punto ai piedi, sulla superficie del terreno.
@@ -5052,14 +7664,77 @@ int main(int argc, char** argv) {
     };
     player.velocity = { 0.0f, 0.0f };
     player.yaw = CAMERA_INITIAL_YAW;
+    // Stato dungeon istanziato
+    bool inDungeon = false;
+    int dungeonEntranceIndex = -1;
+    Vector3 surfaceReturnPos = player.position;
+    float surfaceReturnYaw = player.yaw;
+    float transitionFade = 0.0f;
+    int dungeonLootCount = 0;
+    std::vector<Mesh> dungeonMeshes;
+    auto enterDungeon = [&](int entranceIndex) {
+        if (entranceIndex < 0 || entranceIndex >= (int)gDungeonEntrances.size()) return;
+        surfaceReturnPos = player.position; surfaceReturnYaw = player.yaw;
+        dungeonEntranceIndex = entranceIndex;
+        generateDungeon(seed ^ (0xd06e07u + (uint32_t)entranceIndex * 7919u), gDungeonEntrances[entranceIndex].kind);
+        for (Mesh& m : dungeonMeshes) UnloadMesh(m);
+        dungeonMeshes = buildDungeonMeshes();
+        inDungeon = true;
+        player.position = {gDunSpawn.x * CUBE_SIZE, CUBE_SIZE, gDunSpawn.y * CUBE_SIZE};
+        player.velocity = {0,0}; transitionFade = 1.0f;
+        printf("DUNGEON_ENTER entrance=%d kind=%d name=%s return=%.1f,%.1f\n", entranceIndex, gDungeonEntrances[entranceIndex].kind, dungeonKindName(gDungeonEntrances[entranceIndex].kind),
+               surfaceReturnPos.x / CUBE_SIZE, surfaceReturnPos.z / CUBE_SIZE); fflush(stdout);
+    };
+    auto exitDungeon = [&]() {
+        inDungeon = false; player.position = surfaceReturnPos; player.yaw = surfaceReturnYaw;
+        player.velocity = {0,0}; transitionFade = 1.0f;
+        printf("DUNGEON_EXIT entrance=%d loot=%d\n", dungeonEntranceIndex, dungeonLootCount); fflush(stdout);
+    };
+    if (autotest && autotestView && (strcmp(autotestView,"dungeon")==0 || strcmp(autotestView,"dungeonloot")==0 ||
+        strcmp(autotestView,"forestdungeon")==0 || strcmp(autotestView,"mountaindungeon")==0 || (strcmp(autotestView,"celestialdungeon")==0||(strcmp(autotestView,"voidcastle")==0||strcmp(autotestView,"voidbridge")==0||strcmp(autotestView,"voidpiazza")==0||strcmp(autotestView,"voidhall")==0)))
+        && !gDungeonEntrances.empty()) {
+        int wantKind = strcmp(autotestView,"forestdungeon")==0?1:(strcmp(autotestView,"mountaindungeon")==0?2:((strcmp(autotestView,"celestialdungeon")==0||(strcmp(autotestView,"voidcastle")==0||strcmp(autotestView,"voidbridge")==0||strcmp(autotestView,"voidpiazza")==0||strcmp(autotestView,"voidhall")==0))?3:0));
+        int entranceIdx=0;
+        for(int i=0;i<(int)gDungeonEntrances.size();i++) if(gDungeonEntrances[i].kind==wantKind) entranceIdx=i;
+        player.position = {gDungeonEntrances[entranceIdx].x * CUBE_SIZE,
+                           (float)(gDungeonEntrances[entranceIdx].baseY + 2) * CUBE_SIZE,
+                           gDungeonEntrances[entranceIdx].z * CUBE_SIZE};
+        enterDungeon(entranceIdx);
+        if (wantKind>0) player.position = {61.0f*CUBE_SIZE,CUBE_SIZE,46.0f*CUBE_SIZE};
+        if (strcmp(autotestView,"voidbridge")==0) player.position={39.0f*CUBE_SIZE,CUBE_SIZE,58.0f*CUBE_SIZE};
+        if (strcmp(autotestView,"voidpiazza")==0) player.position={54.0f*CUBE_SIZE,CUBE_SIZE,29.0f*CUBE_SIZE};
+        if (strcmp(autotestView,"voidhall")==0) player.position={90.0f*CUBE_SIZE,CUBE_SIZE,28.0f*CUBE_SIZE};
+        if (strcmp(autotestView,"dungeonloot")==0) {
+            player.position = {88.0f * CUBE_SIZE, CUBE_SIZE, 58.0f * CUBE_SIZE};
+            if (gDunLoot.size() > 3) { gDunLoot[3].taken = true; dungeonLootCount = 1; }
+        }
+    }
 
     // Camera isometrica: inclinazione fissa e yaw indipendente dal player.
     // Il movimento e' relativo alla camera, come in un dungeon isometrico;
     // il personaggio ruota verso la direzione in cui si muove.
     float cameraYaw = CAMERA_INITIAL_YAW;
-    float cameraDistance = (autotest && autotestView && strcmp(autotestView, "cave") == 0)
-        ? 0.85f : CAMERA_INITIAL_DISTANCE;
+    bool propCloseView = autotest && autotestView &&
+        (strcmp(autotestView,"village")==0 || strcmp(autotestView,"grove")==0 ||
+         strcmp(autotestView,"ruins")==0 || strcmp(autotestView,"portal")==0 ||
+         strcmp(autotestView,"house")==0 || strcmp(autotestView,"stall")==0 ||
+         strcmp(autotestView,"well")==0 || strcmp(autotestView,"tent")==0 ||
+         strcmp(autotestView,"oven")==0 || strcmp(autotestView,"statue")==0 ||
+         strcmp(autotestView,"arch")==0 || strcmp(autotestView,"altar")==0 ||
+         strcmp(autotestView,"mine")==0 || strcmp(autotestView,"portalclose")==0 ||
+         strcmp(autotestView,"garden")==0 || strcmp(autotestView,"ruinsentrance")==0 || strcmp(autotestView,"dungeontour")==0 || strcmp(autotestView,"biometour")==0 || strcmp(autotestView,"forestentrance")==0 || strcmp(autotestView,"mountainentrance")==0 || strcmp(autotestView,"celestialentrance")==0);
+    float cameraDistance = inDungeon ? 1.85f :
+        ((autotest && autotestView && strcmp(autotestView, "cave") == 0)
+        ? 0.85f : (propCloseView ? ((strcmp(autotestView,"village")==0||strcmp(autotestView,"grove")==0||
+                                     strcmp(autotestView,"ruins")==0||strcmp(autotestView,"portal")==0)
+                                    ? 2.0f : 1.05f) : CAMERA_INITIAL_DISTANCE));
     Vector3 cameraTarget = { player.position.x, player.position.y + PLAYER_CUBE_SIZE, player.position.z };
+    if (!inDungeon && propCloseView && autotestPropSpotOk && strcmp(autotestView,"biometour")!=0 && strcmp(autotestView,"dungeontour")!=0) {
+        // Close-up prop: camera centrata sulla prop, player resta in scena
+        cameraTarget = { autotestPropSpot.x * CUBE_SIZE,
+                         player.position.y + 7.0f * CUBE_SIZE,
+                         autotestPropSpot.y * CUBE_SIZE };
+    }
 
     Camera3D camera = { 0 };
     float initialCosPitch = cosf(CAMERA_PITCH);
@@ -5070,7 +7745,7 @@ int main(int argc, char** argv) {
     };
     camera.target   = cameraTarget;
     camera.up       = { 0.0f, 1.0f, 0.0f };
-    camera.fovy     = 36.0f; // prospettiva contenuta, lettura piu' isometrica
+    camera.fovy     = 34.0f; // prospettiva contenuta, lettura piu' isometrica
     camera.projection = CAMERA_PERSPECTIVE;
 
     // Finestra di debug separata: scrivo la mappa e avvio debug_view.exe
@@ -5173,7 +7848,7 @@ int main(int argc, char** argv) {
 
         // Autotest: avanti con leggera curva e rotazione camera, come un
         // giocatore che esplora. Stesso input in ogni confronto prima/dopo.
-        if (autotest && autotestView && (strcmp(autotestView, "cave") == 0 || strcmp(autotestView, "grove") == 0 || strcmp(autotestView, "ruins") == 0 || strcmp(autotestView, "bridge") == 0 || strcmp(autotestView, "water") == 0)) {
+        if (autotest && autotestView && (propCloseView || strcmp(autotestView, "cave") == 0 || strcmp(autotestView, "grove") == 0 || strcmp(autotestView, "ruins") == 0 || strcmp(autotestView, "bridge") == 0 || strcmp(autotestView, "water") == 0 || strcmp(autotestView, "village") == 0 || strcmp(autotestView, "portal") == 0 || strcmp(autotestView, "edge") == 0 || strcmp(autotestView,"ruinsentrance")==0 || strcmp(autotestView,"dungeontour")==0 || strcmp(autotestView,"biometour")==0 || strcmp(autotestView,"forestentrance")==0 || strcmp(autotestView,"mountainentrance")==0 || strcmp(autotestView,"celestialentrance")==0 || strcmp(autotestView,"dungeon")==0 || strcmp(autotestView,"dungeonloot")==0 || strcmp(autotestView,"forestdungeon")==0 || strcmp(autotestView,"mountaindungeon")==0 || (strcmp(autotestView,"celestialdungeon")==0||(strcmp(autotestView,"voidcastle")==0||strcmp(autotestView,"voidbridge")==0||strcmp(autotestView,"voidpiazza")==0||strcmp(autotestView,"voidhall")==0)))) {
             leftX = 0.0f; leftY = 0.0f; rightX = 0.0f; // viste spot: fermo, animano acqua/vento
         } else if (autotest) {
             // Giro circolare attorno allo spawn: resta nella zona leggibile
@@ -5195,9 +7870,97 @@ int main(int argc, char** argv) {
         if (IsGamepadButtonDown(0, GAMEPAD_BUTTON_LEFT_FACE_UP))   zoomInput += 1.0f;
         if (IsGamepadButtonDown(0, GAMEPAD_BUTTON_LEFT_FACE_DOWN)) zoomInput -= 1.0f;
         float minCameraDistance = (autotest && autotestView && strcmp(autotestView, "cave") == 0)
-            ? 0.85f : CAMERA_MIN_DISTANCE;
+            ? 0.85f : (propCloseView ? 1.05f : CAMERA_MIN_DISTANCE);
         cameraDistance = std::clamp(cameraDistance - zoomInput * CAMERA_ZOOM_SPEED * dt,
                                     minCameraDistance, CAMERA_MAX_DISTANCE);
+
+        // Interazioni dungeon: F entra/esce, apre porta, raccoglie loot.
+        const char* interactPrompt = nullptr;
+        if (!inDungeon) {
+            for (int i = 0; i < (int)gDungeonEntrances.size(); i++) {
+                float dx = player.position.x / CUBE_SIZE - gDungeonEntrances[i].x;
+                float dz = player.position.z / CUBE_SIZE - gDungeonEntrances[i].z;
+                if (dx*dx + dz*dz < 13.0f*13.0f) {
+                    static char promptBuf[96];
+                    snprintf(promptBuf,sizeof(promptBuf),"F: entra - %s",dungeonKindName(gDungeonEntrances[i].kind));
+                    interactPrompt = promptBuf;
+                    if (IsKeyPressed(KEY_F)) { enterDungeon(i); smoothedTarget = player.position; playerVisualY = player.position.y; }
+                    break;
+                }
+            }
+        } else {
+            float pcx = player.position.x / CUBE_SIZE, pcz = player.position.z / CUBE_SIZE;
+            float dexit = hypotf(pcx - gDunExit.x, pcz - gDunExit.y);
+            float ddoor = hypotf(pcx - gDunDoorX, pcz - gDunDoorZ);
+            if (dexit < 8.0f) {
+                interactPrompt = "F: torna in superficie";
+                if (IsKeyPressed(KEY_F)) { exitDungeon(); smoothedTarget = player.position; playerVisualY = player.position.y; }
+            } else if (!gDunDoorOpen && ddoor < 7.0f) {
+                interactPrompt = "F: apri la porta del tesoro";
+                if (IsKeyPressed(KEY_F)) {
+                    gDunDoorOpen = true;
+                    for (int z = gDunDoorZ - 2; z <= gDunDoorZ + 2; z++) {
+                        for (int y = 1; y <= 8; y++) dunSet(gDunDoorX, y, z, AIR);
+                        gDunBlocked[dunMapIdx(gDunDoorX, z)] = 0;
+                    }
+                    for (Mesh& m : dungeonMeshes) UnloadMesh(m);
+                    dungeonMeshes = buildDungeonMeshes();
+                    printf("DUNGEON_DOOR_OPEN\n"); fflush(stdout);
+                }
+            } else {
+                for (auto& loot : gDunLoot) if (!loot.taken && hypotf(pcx-loot.x,pcz-loot.z)<6.0f) {
+                    interactPrompt = "F: apri la cassa";
+                    if (IsKeyPressed(KEY_F)) { loot.taken=true; dungeonLootCount++;
+                        printf("DUNGEON_LOOT count=%d\n", dungeonLootCount); fflush(stdout); }
+                    break;
+                }
+            }
+        }
+        // Tour biomi: superficie/ingresso/interno per forestale, montano, celeste.
+        if (autotest && autotestView && strcmp(autotestView,"biometour")==0) {
+            auto entranceOfKind=[&](int kind){int idx=-1;for(int i=0;i<(int)gDungeonEntrances.size();i++)if(gDungeonEntrances[i].kind==kind)idx=i;return idx;};
+            auto goEntrance=[&](int kind){int idx=entranceOfKind(kind);if(idx<0)return;
+                player.position={gDungeonEntrances[idx].x*CUBE_SIZE,(float)(gDungeonEntrances[idx].baseY+2)*CUBE_SIZE,gDungeonEntrances[idx].z*CUBE_SIZE};
+                smoothedTarget=player.position;playerVisualY=player.position.y;};
+            auto goInside=[&](int kind){int idx=entranceOfKind(kind);if(idx<0)return;goEntrance(kind);enterDungeon(idx);
+                player.position={61.0f*CUBE_SIZE,CUBE_SIZE,46.0f*CUBE_SIZE};smoothedTarget=player.position;playerVisualY=player.position.y;};
+            if(autotestFrame==10&&!inDungeon) goEntrance(1);
+            else if(autotestFrame==55&&!inDungeon) goInside(1);
+            else if(autotestFrame==115&&inDungeon){exitDungeon();goEntrance(2);smoothedTarget=player.position;playerVisualY=player.position.y;}
+            else if(autotestFrame==160&&!inDungeon) goInside(2);
+            else if(autotestFrame==220&&inDungeon){exitDungeon();goEntrance(3);smoothedTarget=player.position;playerVisualY=player.position.y;}
+            else if(autotestFrame==265&&!inDungeon) goInside(3);
+            else if(autotestFrame==325&&inDungeon){exitDungeon();smoothedTarget=player.position;playerVisualY=player.position.y;}
+        }
+        // Tour autotest: superficie -> ingresso -> dungeon -> tesoro -> ritorno.
+        if (autotest && autotestView && strcmp(autotestView,"dungeontour")==0 && !gDungeonEntrances.empty()) {
+            if (autotestFrame == 30 && !inDungeon) {
+                player.position = {gDungeonEntrances[0].x*CUBE_SIZE,(float)(gDungeonEntrances[0].baseY+2)*CUBE_SIZE,gDungeonEntrances[0].z*CUBE_SIZE};
+                enterDungeon(0); smoothedTarget=player.position; playerVisualY=player.position.y;
+            } else if (autotestFrame == 90 && inDungeon) {
+                player.position = {61.0f*CUBE_SIZE,CUBE_SIZE,46.0f*CUBE_SIZE};
+                smoothedTarget=player.position; playerVisualY=player.position.y;
+            } else if (autotestFrame == 150 && inDungeon) {
+                // Simula F sulla porta del tesoro, poi entra e raccoglie una cassa.
+                gDunDoorOpen = true;
+                for (int z = gDunDoorZ - 2; z <= gDunDoorZ + 2; z++) {
+                    for (int y = 1; y <= 8; y++) dunSet(gDunDoorX, y, z, AIR);
+                    gDunBlocked[dunMapIdx(gDunDoorX, z)] = 0;
+                }
+                for (Mesh& m : dungeonMeshes) UnloadMesh(m);
+                dungeonMeshes = buildDungeonMeshes();
+                printf("DUNGEON_DOOR_OPEN\n"); fflush(stdout);
+                player.position = {88.0f*CUBE_SIZE,CUBE_SIZE,58.0f*CUBE_SIZE};
+                if (gDunLoot.size() > 3 && !gDunLoot[3].taken) {
+                    gDunLoot[3].taken = true; dungeonLootCount++;
+                    printf("DUNGEON_LOOT count=%d\n", dungeonLootCount); fflush(stdout);
+                }
+                smoothedTarget=player.position; playerVisualY=player.position.y;
+            } else if (autotestFrame == 240 && inDungeon) {
+                exitDungeon(); smoothedTarget=player.position; playerVisualY=player.position.y;
+            }
+        }
+        transitionFade = std::max(0.0f, transitionFade - dt * 1.8f);
 
         // --- Movimento relativo alla camera isometrica ---
         float forwardX = sinf(cameraYaw);
@@ -5246,6 +8009,7 @@ int main(int argc, char** argv) {
         float subStepZ = moveStepZ / (float)moveSubsteps;
 
         auto canStepTo = [&](float worldX, float worldZ) {
+            if (inDungeon) return dungeonWalkableWorld(worldX, worldZ);
             int currentHeight = cellHeightAtWorld(player.position.x, player.position.z);
             int newHeight = cellHeightAtWorld(worldX, worldZ);
             if (newHeight < 0) return false; // void
@@ -5284,7 +8048,8 @@ int main(int argc, char** argv) {
         // Il personaggio segue l'altezza del terreno nel punto in cui si trova
         float groundY = player.position.y;
         bool caveView = autotest && autotestView && strcmp(autotestView, "cave") == 0;
-        if (!caveView && groundHeightAtWorld(player.position.x, player.position.z, groundY)) {
+        if (inDungeon) player.position.y = CUBE_SIZE;
+        else if (!caveView && groundHeightAtWorld(player.position.x, player.position.z, groundY)) {
             player.position.y = groundY;
         }
 
@@ -5295,6 +8060,11 @@ int main(int argc, char** argv) {
         if (fabsf(player.position.y - playerVisualY) > 0.25f) playerVisualY = player.position.y;
 
         cameraTarget = { player.position.x, playerVisualY + PLAYER_CUBE_SIZE, player.position.z };
+        if (!inDungeon && propCloseView && autotestPropSpotOk && strcmp(autotestView,"biometour")!=0 && strcmp(autotestView,"dungeontour")!=0) {
+            cameraTarget = { autotestPropSpot.x * CUBE_SIZE,
+                             player.position.y + 7.0f * CUBE_SIZE,
+                             autotestPropSpot.y * CUBE_SIZE };
+        }
         float targetBlendXZ = 1.0f - expf(-10.0f * dt);
         float targetBlendY  = 1.0f - expf(-6.0f * dt);
         smoothedTarget.x += (cameraTarget.x - smoothedTarget.x) * targetBlendXZ;
@@ -5308,11 +8078,11 @@ int main(int argc, char** argv) {
         };
         camera.target = smoothedTarget;
 
-        // Collisione camera: senza, la camera entrava in terreno, alberi e
+        // Collisione camera (solo superficie; dungeon cutaway): senza, la camera entrava in terreno, alberi e
         // case e il near plane tagliava la scena a fette diagonali (uno dei
         // glitch in movimento). Campiono il segmento target->camera e
         // accorcio la distanza prima del primo voxel solido.
-        {
+        if (!inDungeon) {
             Vector3 desired = camera.position;
             Vector3 dir = Vector3Subtract(desired, smoothedTarget);
             float fullDist = Vector3Length(dir);
@@ -5340,7 +8110,7 @@ int main(int argc, char** argv) {
         // Rigenera a budget, prima i chunk vicini al player: prima si
         // partiva dall'angolo (0,0) e attorno allo spawn restavano buchi
         // per secondi (pop-in). Budget in millisecondi, non solo conteggio.
-        {
+        if (!inDungeon) {
             static std::vector<int> dirtyList;
             dirtyList.clear();
             float rebuildRadius = DRAW_DISTANCE + 2.0f;
@@ -5384,7 +8154,7 @@ int main(int argc, char** argv) {
         }
 
         // Aggiorno le particelle VFX (pool fisso, nessuna allocazione per frame)
-        if (ENABLE_VFX) {
+        if (ENABLE_VFX && !inDungeon) {
             int pcx = std::clamp((int)(player.position.x / CUBE_SIZE), 0, WORLD_X - 1);
             int pcz = std::clamp((int)(player.position.z / CUBE_SIZE), 0, WORLD_Z - 1);
             uint8_t pBiome = biomeMap[mapIdx(pcx, pcz)];
@@ -5394,12 +8164,13 @@ int main(int argc, char** argv) {
         }
 
         // --- Luci finte: scelgo le MAX_FAKE_LIGHTS (16) piu' vicine al player ---
-        if (fogShader.id != 0 && !lightSources.empty()) {
-            lightDist2.resize(lightSources.size());
-            for (size_t i = 0; i < lightSources.size(); i++) {
-                float dx = lightSources[i].pos.x - player.position.x;
-                float dy = lightSources[i].pos.y - player.position.y;
-                float dz = lightSources[i].pos.z - player.position.z;
+        const std::vector<LightSource>& activeLights = inDungeon ? gDunLights : lightSources;
+        if (fogShader.id != 0 && !activeLights.empty()) {
+            lightDist2.resize(activeLights.size());
+            for (size_t i = 0; i < activeLights.size(); i++) {
+                float dx = activeLights[i].pos.x - player.position.x;
+                float dy = activeLights[i].pos.y - player.position.y;
+                float dz = activeLights[i].pos.z - player.position.z;
                 lightDist2[i] = dx * dx + dy * dy + dz * dz;
             }
             float lPos[MAX_FAKE_LIGHTS * 3] = { 0.0f };
@@ -5409,12 +8180,12 @@ int main(int argc, char** argv) {
             float now = (float)GetTime();
             for (int k = 0; k < MAX_FAKE_LIGHTS; k++) {
                 int best = -1; float bestD = 1e18f;
-                for (size_t i = 0; i < lightSources.size(); i++) {
+                for (size_t i = 0; i < activeLights.size(); i++) {
                     if (lightDist2[i] < bestD) { bestD = lightDist2[i]; best = (int)i; }
                 }
                 if (best < 0) break;
                 lightDist2[best] = 1e30f; // gia' scelta
-                const LightSource& src = lightSources[best];
+                const LightSource& src = activeLights[best];
                 // Flicker/pulsazione deterministica in base al tipo di luce
                 float mod = 1.0f; // niente flicker: stabilita temporale
                 float s = src.intensity * mod;
@@ -5422,7 +8193,9 @@ int main(int argc, char** argv) {
                 lCol[k * 3 + 0] = (float)src.color.r / 255.0f * s;
                 lCol[k * 3 + 1] = (float)src.color.g / 255.0f * s;
                 lCol[k * 3 + 2] = (float)src.color.b / 255.0f * s;
-                lRad[k] = src.radius;
+                // Raggio autore in unita' luce -> mondo: 6 celle/unita',
+                // alone locale invece di lavaggio globale della mappa.
+                lRad[k] = src.radius * CUBE_SIZE * 6.0f;
                 lCount++;
             }
             if (fogLightCountLoc >= 0) SetShaderValue(fogShader, fogLightCountLoc, &lCount, SHADER_UNIFORM_INT);
@@ -5442,16 +8215,24 @@ int main(int argc, char** argv) {
                 SetShaderValue(fogShader, fogTimeLoc, &shaderTime, SHADER_UNIFORM_FLOAT);
         }
 
+        if (fogShader.id != 0) {
+            float fd = inDungeon ? (gDunKind==1?0.007f:(gDunKind==2?0.010f:(gDunKind==3?0.005f:0.012f))) : FOG_DISTANCE_DENSITY;
+            float ft = inDungeon ? -10.0f : FOG_TOP_Y;
+            SetShaderValue(fogShader, GetShaderLocation(fogShader, "fogDensity"), &fd, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(fogShader, GetShaderLocation(fogShader, "fogTop"), &ft, SHADER_UNIFORM_FLOAT);
+            float ls = (inDungeon && gDunKind==3) ? 0.30f : 0.58f;
+            SetShaderValue(fogShader, GetShaderLocation(fogShader, "lightScale"), &ls, SHADER_UNIFORM_FLOAT);
+        }
         // Sole lento dinamico + shadow map morbida (PCF nello shader)
         float sunAngle = 0.7f + (float)GetTime() * 0.01f;
-        Vector3 sunDir = Vector3Normalize(Vector3{ cosf(sunAngle)*0.55f, 0.85f, sinf(sunAngle)*0.45f });
+        Vector3 sunDir = Vector3Normalize(Vector3{ cosf(sunAngle)*0.72f, 0.62f, sinf(sunAngle)*0.55f });
         if (fogSunLoc >= 0) { float sd[3]={sunDir.x,sunDir.y,sunDir.z};
             SetShaderValue(fogShader, fogSunLoc, sd, SHADER_UNIFORM_VEC3); }
         if (scatterTimeLoc >= 0) { float t=(float)GetTime();
             SetShaderValue(scatterShader, scatterTimeLoc, &t, SHADER_UNIFORM_FLOAT); }
         if (scatterCameraLoc >= 0) { float cp[3]={player.position.x,player.position.y,player.position.z};
             SetShaderValue(scatterShader, scatterCameraLoc, cp, SHADER_UNIFORM_VEC3); }
-        {
+        if (!inDungeon) {
             Camera3D shadowCam = {0};
             shadowCam.position = Vector3Add(player.position, Vector3Scale(sunDir, 4.0f));
             shadowCam.target = player.position;
@@ -5469,6 +8250,11 @@ int main(int argc, char** argv) {
                         float dz=(cz+.5f)*chunkWorldS-player.position.z;
                         if(dx*dx+dz*dz>2.6f*2.6f) continue;
                         DrawMesh(ch.mesh, depthMaterial, MatrixTranslate(cx*chunkWorldS,0,cz*chunkWorldS));
+                        for (const Mesh& mm : ch.microMeshes)
+                            DrawMesh(mm, depthMaterial, MatrixTranslate(cx*chunkWorldS,0,cz*chunkWorldS));
+                        const SmallChunkMeshes& sm=smallMeshes[(size_t)cz*CHUNKS_X+cx];
+                        for (const Mesh& mm : sm.nearMeshes)
+                            DrawMesh(mm, depthMaterial, MatrixIdentity());
                     }
                 EndMode3D();
             EndTextureMode();
@@ -5477,7 +8263,8 @@ int main(int argc, char** argv) {
             if (fogShadowMapLoc >= 0) SetShaderValueTexture(fogShader, fogShadowMapLoc, shadowRT.texture);
             if (fogShadowEnabledLoc >= 0) { int en=1;
                 SetShaderValue(fogShader, fogShadowEnabledLoc, &en, SHADER_UNIFORM_INT); }
-        }
+        } else if (fogShadowEnabledLoc >= 0) { int en=0;
+            SetShaderValue(fogShader, fogShadowEnabledLoc, &en, SHADER_UNIFORM_INT); }
         BeginTextureMode(renderTarget);
             ClearBackground(BLACK); // pulisce anche il depth del render target
             drawVoidGradient();
@@ -5485,11 +8272,24 @@ int main(int argc, char** argv) {
             BeginMode3D(camera);
                 // Disegno solo i chunk entro la distanza utile e nel cono di
                 // vista: prima erano tutti (10.400 draw call a chunk 16).
-                {
+                if (inDungeon) {
+                    drawnChunksLastFrame = (int)dungeonMeshes.size() + (int)gDunCloudMeshes.size();
+                    drawnVerticesLastFrame = gDunVertices + gDunCloudVertices;
+                    for (const Mesh& m : dungeonMeshes) DrawMesh(m, material, MatrixIdentity());
+                    if (!gDunCloudMeshes.empty()) {
+                        BeginBlendMode(BLEND_ALPHA);
+                        rlDisableDepthMask();
+                        for (const Mesh& m : gDunCloudMeshes) DrawMesh(m, material, MatrixIdentity());
+                        rlEnableDepthMask();
+                        EndBlendMode();
+                    }
+                } else {
                     Vector3 camForward = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
                     float chunkWorld = CHUNK_SIZE * CUBE_SIZE;
                     drawnChunksLastFrame = 0;
                     drawnVerticesLastFrame = 0;
+                    gMicroDrawnQuads = 0;
+                    gMicroDrawnVertices = 0;
                     for (int cz = 0; cz < CHUNKS_Z; cz++) {
                         for (int cx = 0; cx < CHUNKS_X; cx++) {
                             const Chunk& ch = getChunk(cx, cz);
@@ -5510,14 +8310,17 @@ int main(int argc, char** argv) {
                             Matrix transform = MatrixTranslate(
                                 cx * chunkWorld, 0.0f, cz * chunkWorld);
                             DrawMesh(ch.mesh, material, transform);
+                            for (const Mesh& mm : ch.microMeshes) DrawMesh(mm, material, transform);
                             drawnChunksLastFrame++;
-                            drawnVerticesLastFrame += ch.vertexCount;
+                            drawnVerticesLastFrame += ch.vertexCount + ch.microVertexCount;
+                            gMicroDrawnQuads += ch.microQuadCount;
+                            gMicroDrawnVertices += ch.microVertexCount;
                         }
                     }
                 }
 
                 // Scatter leggero: culling chunk 2,15 unita', LOD+vento in shader
-                {
+                if (!inDungeon) {
                     float chunkWorld = CHUNK_SIZE * CUBE_SIZE;
                     gScatterDrawnInstances = 0; gScatterDrawnVertices = 0;
                     for (int cz=0;cz<CHUNKS_Z;cz++) for(int cx=0;cx<CHUNKS_X;cx++){
@@ -5531,12 +8334,41 @@ int main(int argc, char** argv) {
                         gScatterDrawnVertices += scatterMeshes[si].vertexCount;
                     }
                 }
+                // Prop piccoli 1/8 vicino, LOD 1/4 lontano: una sola mesh
+                // per chunk secondo distanza, culling oltre SMALL_PROP_DRAW_DIST.
+                if (!inDungeon) {
+                    float chunkWorld = CHUNK_SIZE * CUBE_SIZE;
+                    gSmallPropDrawnNearInstances=0; gSmallPropDrawnFarInstances=0;
+                    gSmallPropDrawnNearVertices=0; gSmallPropDrawnFarVertices=0;
+                    gSmallPropDrawnNearQuads=0; gSmallPropDrawnFarQuads=0;
+                    for (int cz=0;cz<CHUNKS_Z;cz++) for(int cx=0;cx<CHUNKS_X;cx++){
+                        size_t si=(size_t)cz*CHUNKS_X+cx;
+                        const SmallChunkMeshes& sm=smallMeshes[si];
+                        if(sm.nearMeshes.empty()&&sm.farMeshes.empty())continue;
+                        float dx=(cx+.5f)*chunkWorld-player.position.x;
+                        float dz=(cz+.5f)*chunkWorld-player.position.z;
+                        float dist=sqrtf(dx*dx+dz*dz);
+                        if(dist>SMALL_PROP_DRAW_DIST+chunkWorld*0.75f)continue;
+                        if(dist<=SMALL_PROP_NEAR_DIST+chunkWorld*0.45f){
+                            for(const Mesh&mm:sm.nearMeshes)DrawMesh(mm,scatterMaterial,MatrixIdentity());
+                            gSmallPropDrawnNearInstances+=sm.nearInstances;
+                            gSmallPropDrawnNearVertices+=sm.nearVertices;
+                            gSmallPropDrawnNearQuads+=sm.nearQuads;
+                        }else{
+                            for(const Mesh&mm:sm.farMeshes)DrawMesh(mm,scatterMaterial,MatrixIdentity());
+                            gSmallPropDrawnFarInstances+=sm.farInstances;
+                            gSmallPropDrawnFarVertices+=sm.farVertices;
+                            gSmallPropDrawnFarQuads+=sm.farQuads;
+                        }
+                    }
+                }
                 // Personaggio: due cubi blu impilati, uno sopra l'altro,
                 // ognuno grande il doppio di un cubo della terra
                 Vector3 bottomCubeCenter = { player.position.x, playerVisualY + PLAYER_CUBE_SIZE * 0.5f, player.position.z };
                 Vector3 topCubeCenter    = { player.position.x, playerVisualY + PLAYER_CUBE_SIZE * 1.5f, player.position.z };
-                DrawCube(bottomCubeCenter, PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, BLUE);
-                DrawCube(topCubeCenter,    PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, BLUE);
+                DrawCube(bottomCubeCenter, PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, Color{36,92,104,255});
+                DrawCube(topCubeCenter,    PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, Color{196,72,44,255});
+                DrawCubeWires(topCubeCenter, PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, Color{70,34,24,255});
             EndMode3D();
 
             // Particelle VFX: quadratini voxel colorati proiettati in 2D sopra la scena 3D
@@ -5544,8 +8376,21 @@ int main(int argc, char** argv) {
             drawParticles(player.position, camera);
             EndBlendMode();
 
-            DrawFPS(10, 10);
-            DrawText("F1: colori tecnici / artistici", 10, 34, 18, RAYWHITE);
+            if (!autotest) {
+                DrawFPS(10, 10);
+                DrawText("F1: colori tecnici / artistici", 10, 34, 18, RAYWHITE);
+            }
+            if (inDungeon) {
+                drawDungeonMinimap(player.position);
+                DrawText(TextFormat("%s  Loot: %d", dungeonKindName(gDunKind), dungeonLootCount), 28, 28, 28, Color{255,220,170,255});
+            }
+            if (interactPrompt) {
+                int tw = MeasureText(interactPrompt, 30);
+                DrawRectangle(960-tw/2-18, 940, tw+36, 52, Color{18,14,28,210});
+                DrawText(interactPrompt, 960-tw/2, 952, 30, Color{255,232,190,255});
+            }
+            if (transitionFade > 0.0f)
+                DrawRectangle(0,0,1920,1080,Color{8,5,18,(unsigned char)(transitionFade*255.0f)});
         EndTextureMode();
         BeginDrawing();
             DrawTexturePro(renderTarget.texture,
@@ -5556,7 +8401,7 @@ int main(int argc, char** argv) {
 
         if (autotest) {
             autotestFrame++;
-            if (autotestFramesPrefix && autotestFrame > 30 && (autotestFrame % 3) == 0) {
+            if (autotestFramesPrefix && autotestFrame > 3 && (autotestFrame % 3) == 0) {
                 char framePath[512];
                 snprintf(framePath, sizeof(framePath), "%s%04d.png", autotestFramesPrefix, autotestFrame);
                 TakeScreenshot(framePath);
@@ -5565,10 +8410,13 @@ int main(int argc, char** argv) {
                 if (autotestShot) TakeScreenshot(autotestShot);
                 int measured = std::max(1, autotestFrame - 6);
                 double avgMs = autotestFrameMsTotal / (double)measured;
-                printf("AUTOTEST frames=%d avg_frame_ms=%.2f max_frame_ms=%.2f fps=%.1f drawn_chunks=%d drawn_vertices=%ld player=%.3f,%.3f,%.3f\n",
+                printf("AUTOTEST frames=%d avg_frame_ms=%.2f max_frame_ms=%.2f fps=%.1f drawn_chunks=%d drawn_vertices=%ld micro_quads=%ld micro_vertices=%ld micro_max_chunk_quads=%d scatter_instances=%d scatter_vertices=%d small_near_instances=%d small_near_vertices=%ld small_near_quads=%ld small_far_instances=%d small_far_vertices=%ld small_far_quads=%ld player=%.3f,%.3f,%.3f\n",
                        autotestFrame, avgMs, autotestFrameMsMax,
                        avgMs > 0.0 ? 1000.0 / avgMs : 0.0, drawnChunksLastFrame,
-                       drawnVerticesLastFrame,
+                       drawnVerticesLastFrame, gMicroDrawnQuads, gMicroDrawnVertices,
+                       gMicroMaxChunkQuads, gScatterDrawnInstances, gScatterDrawnVertices,
+                       gSmallPropDrawnNearInstances, gSmallPropDrawnNearVertices, gSmallPropDrawnNearQuads,
+                       gSmallPropDrawnFarInstances, gSmallPropDrawnFarVertices, gSmallPropDrawnFarQuads,
                        player.position.x, player.position.y, player.position.z);
                 fflush(stdout);
                 break;
@@ -5577,8 +8425,15 @@ int main(int argc, char** argv) {
     }
 
     // Pulizia: libero le mesh, il materiale e chiudo la finestra
+    for (Mesh& m : dungeonMeshes) UnloadMesh(m);
     for (auto& ch : chunks) {
         if (ch.hasMesh) UnloadMesh(ch.mesh);
+        for (Mesh& mm : ch.microMeshes) UnloadMesh(mm);
+    }
+    for (Mesh& mm : scatterMeshes) if (mm.vertexCount > 0) UnloadMesh(mm);
+    for (auto& sm : smallMeshes) {
+        for (Mesh& mm : sm.nearMeshes) UnloadMesh(mm);
+        for (Mesh& mm : sm.farMeshes) UnloadMesh(mm);
     }
 
     // Niente UnloadMaterial: material.shader e' fogShader, scaricarli
