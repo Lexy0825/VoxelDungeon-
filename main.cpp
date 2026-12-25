@@ -8353,28 +8353,87 @@ static void villageAdvance(bool completed){
     if(gGame.villageProgress>=1.0f){ gGame.villageProgress=0.15f; }
     gameMessage("Villaggio: cantiere avanzato, nuova casa/servizio visibile");
 }
+// Raggi di collisione coerenti con l'ingombro visivo voxel: niente compenetrazione.
+static float enemyRadius(const Enemy& e){
+    float r=e.type==4?0.062f:(e.type==3?0.042f:0.046f); // classi scheletro: bruto piu' largo
+    return e.elite?r*1.36f:r;
+}
+static constexpr float PLAYER_RADIUS=0.040f;
+static constexpr float BOSS_RADIUS=0.170f;
+static bool enemySpawnClear(Vector3 pos,float radius){
+    for(const auto&e:gGame.enemies){ if(!e.alive)continue;
+        float need=radius+enemyRadius(e)+0.030f;
+        if(hypotf(pos.x-e.pos.x,pos.z-e.pos.z)<need)return false; }
+    if(gGame.boss.active&&gGame.boss.alive){
+        if(hypotf(pos.x-gGame.boss.pos.x,pos.z-gGame.boss.pos.z)<radius+BOSS_RADIUS+0.05f)return false; }
+    return true;
+}
+static void moveActorWalkable(Vector3& pos,float dx,float dz){
+    if(dx!=0&&dungeonWalkableWorld(pos.x+dx,pos.z))pos.x+=dx;
+    if(dz!=0&&dungeonWalkableWorld(pos.x,pos.z+dz))pos.z+=dz;
+}
+static void resolveActorSeparation(Vector3 playerPos){
+    // Solver posizionale: anche se steering/spawn li avvicinano, i corpi non si compenetrano.
+    for(int iter=0;iter<4;iter++){
+        for(size_t i=0;i<gGame.enemies.size();i++){ Enemy&a=gGame.enemies[i]; if(!a.alive)continue;
+            float need=enemyRadius(a)+PLAYER_RADIUS+0.006f;
+            float dx=a.pos.x-playerPos.x,dz=a.pos.z-playerPos.z,dist=hypotf(dx,dz);
+            if(dist<need){ if(dist<0.0001f){dx=sinf(a.phase);dz=-cosf(a.phase);dist=1;}
+                float push=need-dist; moveActorWalkable(a.pos,dx/dist*push,dz/dist*push); }
+            if(gGame.boss.active&&gGame.boss.alive){
+                need=enemyRadius(a)+BOSS_RADIUS+0.010f;
+                dx=a.pos.x-gGame.boss.pos.x;dz=a.pos.z-gGame.boss.pos.z;dist=hypotf(dx,dz);
+                if(dist<need){ if(dist<0.0001f){dx=sinf(a.phase+1.7f);dz=-cosf(a.phase+1.7f);dist=1;}
+                    float push=need-dist; moveActorWalkable(a.pos,dx/dist*push,dz/dist*push); } }
+            for(size_t j=i+1;j<gGame.enemies.size();j++){ Enemy&b=gGame.enemies[j]; if(!b.alive)continue;
+                need=enemyRadius(a)+enemyRadius(b)+0.008f;
+                dx=b.pos.x-a.pos.x;dz=b.pos.z-a.pos.z;dist=hypotf(dx,dz);
+                if(dist>=need)continue;
+                if(dist<0.0001f){ float ang=a.phase+b.phase; dx=sinf(ang);dz=-cosf(ang);dist=1; }
+                float push=(need-dist)*0.5f,ux=dx/dist,uz=dz/dist;
+                moveActorWalkable(a.pos,-ux*push,-uz*push);
+                moveActorWalkable(b.pos, ux*push, uz*push);
+            }
+        }
+    }
+}
+static void printSeparationAudit(Vector3 playerPos){
+    float minGap=999,minPlayerGap=999; int overlaps=0;
+    for(size_t i=0;i<gGame.enemies.size();i++){ const Enemy&a=gGame.enemies[i]; if(!a.alive)continue;
+        float pg=hypotf(a.pos.x-playerPos.x,a.pos.z-playerPos.z)-(enemyRadius(a)+PLAYER_RADIUS);
+        minPlayerGap=std::min(minPlayerGap,pg); if(pg<-0.001f)overlaps++;
+        for(size_t j=i+1;j<gGame.enemies.size();j++){ const Enemy&b=gGame.enemies[j]; if(!b.alive)continue;
+            float gap=hypotf(a.pos.x-b.pos.x,a.pos.z-b.pos.z)-(enemyRadius(a)+enemyRadius(b));
+            minGap=std::min(minGap,gap); if(gap<-0.001f)overlaps++; } }
+    printf("SEPARATION_AUDIT enemies=%d overlaps=%d min_enemy_gap=%.4f min_player_gap=%.4f\n",
+           (int)gGame.enemies.size(),overlaps,minGap==999?0:minGap,minPlayerGap==999?0:minPlayerGap);
+    fflush(stdout);
+}
 static void spawnDungeonActors(int kind,int level,bool master){
     gGame.currentKind=kind; gGame.master=master; gGame.masterTier=master?(level/5):0;
     gGame.enemies.clear(); gGame.boss=BossState{}; gGame.objectiveDone=false; gGame.completedRun=false; gGame.kills=0;
     gGame.runGold=0; for(int i=0;i<6;i++)gGame.runMaterials[i]=0; gGame.runGear.clear();
     int count=std::min(34,12+level*2+(master?8:0));
-    for(int n=0;n<count && !gDunRooms.empty();n++){
-        const DunRoom& r=gDunRooms[gameRand()%gDunRooms.size()];
-        if(r.role==1) continue;
-        int x=r.x+3+(int)(gameRand()%std::max(1,r.w-6)), z=r.z+3+(int)(gameRand()%std::max(1,r.d-6));
-        if(!gDunCarved[dunMapIdx(x,z)]||gDunBlocked[dunMapIdx(x,z)]) continue;
-        Enemy e; e.pos={(x+.5f)*CUBE_SIZE,CUBE_SIZE,(z+.5f)*CUBE_SIZE};
-        e.type=(kind*2+n)%8; e.elite=(n%9==8); float scale=(1.0f+level*0.16f)*(e.elite?2.6f:1.0f);
-        e.maxHp=e.hp=(34+gameRand()%28)*scale; e.dmg=(5+level*1.4f)*(e.elite?1.8f:1.0f);
-        e.speed=(0.16f+gameRandf()*0.08f)*(e.type==3?1.35f:(e.type==4?0.62f:1.0f)); e.cooldown=gameRandf(); e.phase=gameRandf()*6.28f;
-        gGame.enemies.push_back(e);
-    }
-    if(master){
+    if(master){ // boss noto prima degli spawn: i mostri non nascono dentro il boss
         gGame.boss.active=true; gGame.boss.alive=true;
         gGame.boss.pos={gDunAltar.x*CUBE_SIZE,CUBE_SIZE,gDunAltar.y*CUBE_SIZE};
         gGame.boss.type=(kind+gGame.masterTier)%3;
         gGame.boss.name=gGame.boss.type==0?"ANGELO CADUTO":(gGame.boss.type==1?"GUARDIANO CORAZZATO":"DRAGO DI CRISTALLO");
         gGame.boss.maxHp=gGame.boss.hp=650.0f+level*130.0f; gGame.boss.cooldown=2.0f;
+    }
+    for(int attempt=0;(int)gGame.enemies.size()<count && attempt<count*24 && !gDunRooms.empty();attempt++){
+        int n=(int)gGame.enemies.size();
+        const DunRoom& r=gDunRooms[gameRand()%gDunRooms.size()];
+        if(r.role==1) continue;
+        int x=r.x+3+(int)(gameRand()%std::max(1,r.w-6)), z=r.z+3+(int)(gameRand()%std::max(1,r.d-6));
+        if(!gDunCarved[dunMapIdx(x,z)]||gDunBlocked[dunMapIdx(x,z)]) continue;
+        Enemy e; e.pos={(x+.5f)*CUBE_SIZE,CUBE_SIZE,(z+.5f)*CUBE_SIZE};
+        e.type=n%5; e.elite=(n%9==8); // solo scheletri: 5 classi, variante dal dungeon
+        if(!enemySpawnClear(e.pos,enemyRadius(e))) continue;
+        float scale=(1.0f+level*0.16f)*(e.elite?2.6f:1.0f);
+        e.maxHp=e.hp=(34+gameRand()%28)*scale; e.dmg=(5+level*1.4f)*(e.elite?1.8f:1.0f);
+        e.speed=(0.16f+gameRandf()*0.08f)*(e.type==3?1.35f:(e.type==4?0.62f:1.0f)); e.cooldown=gameRandf(); e.phase=gameRandf()*6.28f;
+        gGame.enemies.push_back(e);
     }
     printf("GAME_SPAWN kind=%d level=%d master=%d enemies=%d boss=%d\n",kind,level,master?1:0,(int)gGame.enemies.size(),gGame.boss.active?1:0); fflush(stdout);
 }
@@ -8470,14 +8529,31 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
     if(!inDungeon) return;
     for(auto&e:gGame.enemies){ if(!e.alive)continue; e.cooldown-=dt;
         float dx=playerPos.x-e.pos.x,dz=playerPos.z-e.pos.z,dist=hypotf(dx,dz);
-        if(dist<0.52f&&dist>0.075f){ float nx=e.pos.x+dx/dist*e.speed*dt,nz=e.pos.z+dz/dist*e.speed*dt;
-            if(dungeonWalkableWorld(nx,e.pos.z))e.pos.x=nx; if(dungeonWalkableWorld(e.pos.x,nz))e.pos.z=nz; }
-        if(dist<0.095f&&e.cooldown<=0){e.cooldown=1.05f;damagePlayer(e.dmg);} }
+        float vx=0,vz=0, stopDist=enemyRadius(e)+PLAYER_RADIUS+0.012f;
+        if(dist<0.52f&&dist>stopDist){ vx+=dx/dist; vz+=dz/dist; }
+        // Avoidance: repulsione morbida prima del contatto, tangenziale per scivolare attorno.
+        for(const auto&o:gGame.enemies){ if(!o.alive||&o==&e)continue;
+            float ox=e.pos.x-o.pos.x,oz=e.pos.z-o.pos.z,od=hypotf(ox,oz);
+            float range=enemyRadius(e)+enemyRadius(o)+0.055f;
+            if(od<range){ if(od<0.0001f){ox=sinf(e.phase);oz=-cosf(e.phase);od=1;}
+                float w=(range-od)/range; vx+=(ox/od)*w*1.8f+(-oz/od)*w*0.45f; vz+=(oz/od)*w*1.8f+(ox/od)*w*0.45f; } }
+        if(gGame.boss.active&&gGame.boss.alive){
+            float ox=e.pos.x-gGame.boss.pos.x,oz=e.pos.z-gGame.boss.pos.z,od=hypotf(ox,oz);
+            float range=enemyRadius(e)+BOSS_RADIUS+0.07f;
+            if(od<range&&od>0.0001f){ float w=(range-od)/range; vx+=(ox/od)*w*2.2f; vz+=(oz/od)*w*2.2f; } }
+        float vl=hypotf(vx,vz);
+        if(vl>0.001f){ float step=e.speed*dt/std::max(1.0f,vl);
+            moveActorWalkable(e.pos,vx*step,vz*step); } }
     if(gGame.boss.active&&gGame.boss.alive){ BossState&b=gGame.boss; b.cooldown-=dt; b.phase=b.hp>b.maxHp*0.66f?0:(b.hp>b.maxHp*0.33f?1:2);
         float dx=playerPos.x-b.pos.x,dz=playerPos.z-b.pos.z,dist=hypotf(dx,dz);
         if(b.telegraph>0){ b.telegraph-=dt; if(b.telegraph<=0&&dist<0.42f)damagePlayer(24+gGame.dungeonLevel[gGame.currentKind]*3); }
-        else if(dist<0.85f&&dist>0.24f){ b.pos.x+=dx/dist*(0.055f+b.phase*0.018f)*dt; b.pos.z+=dz/dist*(0.055f+b.phase*0.018f)*dt; }
+        else if(dist<0.85f&&dist>BOSS_RADIUS+PLAYER_RADIUS+0.03f){
+            moveActorWalkable(b.pos,dx/dist*(0.055f+b.phase*0.018f)*dt,dz/dist*(0.055f+b.phase*0.018f)*dt); }
         if(b.cooldown<=0&&dist<0.75f){b.cooldown=b.phase==2?2.0f:3.0f;b.telegraph=0.85f;gameMessage("%s prepara attacco ad area!",b.name);} }
+    resolveActorSeparation(playerPos);
+    for(auto&e:gGame.enemies){ if(!e.alive)continue;
+        float dist=hypotf(playerPos.x-e.pos.x,playerPos.z-e.pos.z);
+        if(dist<enemyRadius(e)+PLAYER_RADIUS+0.030f&&e.cooldown<=0){e.cooldown=1.05f;damagePlayer(e.dmg);} }
 }
 // --- Disegno voxel attori ---
 static void voxBox(Vector3 base,float x,float y,float z,float sx,float sy,float sz,Color c){
@@ -8506,20 +8582,119 @@ static void drawHero(Vector3 pos,float yaw,int hero,float walkPhase,bool attacki
     DrawCube(P(0,5.4f,1.85f),.9*s,.9*s,.35*s,h.accent);
 }
 static void drawEnemy(const Enemy&e,float time){
-    float s=e.elite?0.015f:0.011f; Vector3 b=e.pos; float bob=(e.type==2||e.type==6)?0.012f+sinf(time*3+e.phase)*0.006f:fabsf(sinf(time*5+e.phase))*0.004f; b.y+=bob;
-    Color c=e.type==0?Color{232,228,214,255}:e.type==1?Color{92,170,70,255}:e.type==2?Color{80,220,170,190}:e.type==3?Color{62,42,72,255}:e.type==4?Color{128,128,138,255}:e.type==5?Color{96,52,140,255}:e.type==6?Color{170,220,255,170}:Color{128,82,44,255};
-    if(e.type==2){ voxBox(b,0,2*s,0,5*s,4*s,5*s,c); voxBox(b,-1*s,2.6*s,2.6*s,.7*s,.7*s,.3*s,BLACK); voxBox(b,1*s,2.6*s,2.6*s,.7*s,.7*s,.3*s,BLACK); }
-    else if(e.type==3){ voxBox(b,0,2*s,0,5*s,2.6*s,4*s,c); for(int i=-1;i<=1;i+=2)for(int j=0;j<3;j++)voxBox(b,i*4*s,1*s,(j-1)*2*s,3*s,.6*s,.6*s,c); voxBox(b,0,3.6*s,1.8*s,1.4*s,1*s,.5*s,Color{255,70,70,255}); }
-    else if(e.type==7){ voxBox(b,0,2.2*s,0,5.5*s,4.4*s,4*s,c); voxBox(b,0,4.8*s,.6*s,5.8*s,1*s,4.4*s,Color{92,58,32,255}); for(int i=-2;i<=2;i++)voxBox(b,i*1.1f*s,3.7*s,2.2*s,.6*s,1.2*s,.4*s,WHITE); voxBox(b,0,2.8*s,2.2*s,1.2*s,1*s,.4*s,GOLD); }
-    else { float big=e.type==4?1.45f:1.0f; voxBox(b,-1.1f*s*big,1.3f*s,0,1.8f*s*big,2.8f*s,1.8f*s,c); voxBox(b,1.1f*s*big,1.3f*s,0,1.8f*s*big,2.8f*s,1.8f*s,c);
-        voxBox(b,0,4.3f*s,0,4.2f*s*big,3.4f*s,2.6f*s,e.type==5?Color{62,34,96,255}:c);
-        voxBox(b,-2.9f*s*big,4.2f*s,0,1.4f*s,3.4f*s,1.4f*s,c); voxBox(b,2.9f*s*big,4.2f*s,0,1.4f*s,3.4f*s,1.4f*s,c);
-        voxBox(b,0,7.1f*s,0,3.1f*s,2.8f*s,3*s,c);
-        if(e.type==1){voxBox(b,-2.6f*s,7.6f*s,0,2.4f*s,.6f*s,.6f*s,c);voxBox(b,2.6f*s,7.6f*s,0,2.4f*s,.6f*s,.6f*s,c);}
-        if(e.type==5){voxBox(b,0,8.8f*s,0,3.8f*s,1.2f*s,3.6f*s,Color{42,24,72,255});voxBox(b,3.8f*s,5*s,0,.6f*s,5*s,.6f*s,Color{150,100,60,255});voxBox(b,3.8f*s,7.8f*s,0,1.1f*s,1.1f*s,1.1f*s,Color{210,120,255,255});}
-        voxBox(b,-.8f*s,7.2f*s,1.55f*s,.5f*s,.5f*s,.25f*s,Color{255,60,60,255});voxBox(b,.8f*s,7.2f*s,1.55f*s,.5f*s,.5f*s,.25f*s,Color{255,60,60,255}); }
-    if(e.elite) voxBox(b,0,10.2f*s,0,1.2f*s,1.2f*s,1.2f*s,GOLD);
-    float f=std::clamp(e.hp/e.maxHp,0.0f,1.0f); voxBox(b,0,9.8f*s,0,4.4f*s,.35f*s,.2f*s,Color{30,20,28,220}); voxBox(b,-(1-f)*2.2f*s,9.85f*s,.12f*s,4.4f*s*f,.3f*s,.22f*s,Color{235,70,60,255});
+    // Solo scheletri: classe = arma/ruolo, variante = dungeon corrente.
+    // 0 guerriero, 1 arciere, 2 mago, 3 corridore, 4 bruto. Elite piu' grande con corona.
+    int cls=((e.type%5)+5)%5;
+    float s=(e.elite?0.015f:0.011f)*(cls==4?1.22f:1.0f);
+    Vector3 b=e.pos; b.y+=fabsf(sinf(time*5+e.phase))*0.004f;
+    Color bone, dark, accent, glow;
+    switch(gGame.currentKind){
+        case 1: bone={226,232,205,255}; dark={92,70,44,255}; accent={86,150,66,255}; glow={150,255,120,255}; break; // forestale muschio/legno
+        case 2: bone={232,218,200,255}; dark={86,82,88,255}; accent={196,92,44,255}; glow={255,150,60,255}; break;  // montano roccia/fuoco
+        case 3: bone={226,214,240,255}; dark={52,36,92,255}; accent={140,84,220,255}; glow={210,140,255,255}; break; // void viola
+        case 4: bone={238,226,196,255}; dark={120,92,54,255}; accent={214,170,84,255}; glow={110,230,220,255}; break; // Tempo sabbia/orologio
+        default:bone={232,240,244,255}; dark={54,78,96,255}; accent={92,205,235,255}; glow={140,240,255,255}; break; // sotterraneo cristallo
+    }
+    float swing=sinf(time*5+e.phase)*0.7f;
+    // Gambe ossute animate
+    voxBox(b,-1.0f*s,1.35f*s, swing*s,1.15f*s,2.7f*s,1.15f*s,bone);
+    voxBox(b, 1.0f*s,1.35f*s,-swing*s,1.15f*s,2.7f*s,1.15f*s,bone);
+    voxBox(b,-1.0f*s,0.25f*s, swing*s+0.5f*s,1.5f*s,0.5f*s,2.0f*s,dark);
+    voxBox(b, 1.0f*s,0.25f*s,-swing*s+0.5f*s,1.5f*s,0.5f*s,2.0f*s,dark);
+    // Bacino, colonna e costole aperte (lettura scheletro immediata)
+    voxBox(b,0,2.85f*s,0,3.2f*s,0.9f*s,1.8f*s,bone);
+    voxBox(b,0,4.15f*s,-0.55f*s,0.85f*s,2.8f*s,0.85f*s,bone);
+    for(int i=0;i<3;i++){ float y=(3.65f+i*0.82f)*s; float w=(3.9f-i*0.35f)*s;
+        voxBox(b,0,y,0.55f*s,w,0.42f*s,0.55f*s,bone);
+        voxBox(b,-w*0.5f,y,0,0.45f*s,0.42f*s,1.7f*s,bone);
+        voxBox(b, w*0.5f,y,0,0.45f*s,0.42f*s,1.7f*s,bone); }
+    voxBox(b,0,4.35f*s,0.95f*s,1.05f*s,1.05f*s,0.45f*s,glow); // nucleo variante
+    // Spalle/armatura variante
+    voxBox(b,-2.45f*s,5.65f*s,0,1.7f*s,1.15f*s,2.0f*s,dark);
+    voxBox(b, 2.45f*s,5.65f*s,0,1.7f*s,1.15f*s,2.0f*s,dark);
+    voxBox(b,-2.45f*s,6.35f*s,0,1.25f*s,0.45f*s,1.5f*s,accent);
+    voxBox(b, 2.45f*s,6.35f*s,0,1.25f*s,0.45f*s,1.5f*s,accent);
+    // Braccia ossute
+    voxBox(b,-2.75f*s,4.15f*s,-swing*0.55f*s,0.95f*s,3.0f*s,0.95f*s,bone);
+    voxBox(b, 2.75f*s,4.15f*s, swing*0.55f*s,0.95f*s,3.0f*s,0.95f*s,bone);
+    // Teschio: cranio, mascella, denti, occhi luminosi variante
+    voxBox(b,0,7.35f*s,0,3.15f*s,2.75f*s,3.0f*s,bone);
+    voxBox(b,0,5.95f*s,0.35f*s,2.15f*s,0.75f*s,2.25f*s,bone);
+    for(int i=-1;i<=1;i++)voxBox(b,i*0.72f*s,6.28f*s,1.55f*s,0.42f*s,0.62f*s,0.25f*s,WHITE);
+    voxBox(b,-0.82f*s,7.55f*s,1.55f*s,0.72f*s,0.72f*s,0.28f*s,Color{24,18,30,255});
+    voxBox(b, 0.82f*s,7.55f*s,1.55f*s,0.72f*s,0.72f*s,0.28f*s,Color{24,18,30,255});
+    voxBox(b,-0.82f*s,7.55f*s,1.72f*s,0.34f*s,0.34f*s,0.18f*s,glow);
+    voxBox(b, 0.82f*s,7.55f*s,1.72f*s,0.34f*s,0.34f*s,0.18f*s,glow);
+    voxBox(b,0,6.95f*s,1.58f*s,0.45f*s,0.65f*s,0.25f*s,Color{24,18,30,255});
+    // Decorazioni variante dungeon
+    if(gGame.currentKind==0){ // cristalli su spalle/testa
+        voxBox(b,-2.5f*s,7.15f*s,-0.4f*s,0.75f*s,1.7f*s,0.75f*s,accent);
+        voxBox(b, 2.5f*s,7.0f*s,-0.4f*s,0.65f*s,1.35f*s,0.65f*s,glow);
+        voxBox(b,0,9.15f*s,-0.5f*s,0.8f*s,1.5f*s,0.8f*s,accent);
+    }else if(gGame.currentKind==1){ // muschio, foglie, rami
+        voxBox(b,-1.15f*s,8.95f*s,0,1.7f*s,0.65f*s,2.2f*s,accent);
+        voxBox(b,1.35f*s,8.75f*s,0.4f*s,1.25f*s,0.55f*s,1.6f*s,Color{62,120,52,255});
+        voxBox(b,-3.25f*s,6.7f*s,0,0.45f*s,1.8f*s,0.45f*s,dark);
+        voxBox(b,3.25f*s,6.55f*s,0,0.45f*s,1.5f*s,0.45f*s,dark);
+        voxBox(b,0,3.15f*s,1.05f*s,2.5f*s,0.5f*s,0.4f*s,accent);
+    }else if(gGame.currentKind==2){ // placche roccia e crepe fuoco
+        voxBox(b,0,8.95f*s,0,3.5f*s,0.75f*s,3.3f*s,dark);
+        voxBox(b,-1.55f*s,9.45f*s,0,0.8f*s,0.8f*s,2.4f*s,Color{112,108,116,255});
+        voxBox(b,1.55f*s,9.45f*s,0,0.8f*s,0.8f*s,2.4f*s,Color{112,108,116,255});
+        voxBox(b,0,4.35f*s,1.25f*s,0.5f*s,1.7f*s,0.3f*s,glow);
+        voxBox(b,-2.45f*s,5.65f*s,1.05f*s,1.15f*s,0.45f*s,0.3f*s,glow);
+        voxBox(b,2.45f*s,5.65f*s,1.05f*s,1.15f*s,0.45f*s,0.3f*s,glow);
+    }else if(gGame.currentKind==3){ // corna void e mantello viola
+        voxBox(b,-1.75f*s,9.25f*s,0,0.65f*s,1.9f*s,0.65f*s,accent);
+        voxBox(b,1.75f*s,9.25f*s,0,0.65f*s,1.9f*s,0.65f*s,accent);
+        voxBox(b,0,4.1f*s,-1.25f*s,4.1f*s,4.6f*s,0.55f*s,dark);
+        voxBox(b,0,8.85f*s,-0.6f*s,2.4f*s,0.7f*s,2.2f*s,dark);
+    }else{ // Tempo: clessidra/orologio sul petto, ingranaggi spalle
+        voxBox(b,0,4.35f*s,1.28f*s,1.55f*s,1.55f*s,0.35f*s,accent);
+        voxBox(b,0,4.35f*s,1.52f*s,0.95f*s,0.95f*s,0.22f*s,Color{255,248,220,255});
+        voxBox(b,0,4.65f*s,1.68f*s,0.22f*s,0.65f*s,0.16f*s,dark);
+        voxBox(b,0.28f*s,4.35f*s,1.68f*s,0.58f*s,0.22f*s,0.16f*s,dark);
+        voxBox(b,-2.45f*s,6.85f*s,0,1.35f*s,1.35f*s,0.45f*s,accent);
+        voxBox(b,2.45f*s,6.85f*s,0,1.35f*s,1.35f*s,0.45f*s,accent);
+        voxBox(b,0,9.0f*s,0,2.6f*s,0.6f*s,2.6f*s,dark);
+    }
+    // Classe: arma/ruolo leggibile
+    if(cls==0){ // guerriero spada+scudo
+        voxBox(b,3.65f*s,5.2f*s,0.8f*s,0.55f*s,4.6f*s,0.55f*s,Color{205,214,224,255});
+        voxBox(b,3.65f*s,7.75f*s,0.8f*s,0.85f*s,0.9f*s,0.4f*s,WHITE);
+        voxBox(b,-3.75f*s,4.35f*s,0.75f*s,0.55f*s,4.0f*s,2.9f*s,dark);
+        voxBox(b,-4.08f*s,4.5f*s,0.75f*s,0.32f*s,2.5f*s,1.7f*s,accent);
+    }else if(cls==1){ // arciere arco+faretra
+        for(int i=0;i<5;i++){ float yy=(3.2f+i*1.05f)*s; float zz=(0.9f-fabsf(i-2)*0.42f)*s;
+            voxBox(b,3.85f*s,yy,zz,0.42f*s,1.05f*s,0.42f*s,dark); }
+        voxBox(b,3.85f*s,5.3f*s,-0.15f*s,0.18f*s,4.3f*s,0.18f*s,WHITE);
+        voxBox(b,-2.2f*s,5.0f*s,-1.25f*s,1.0f*s,3.2f*s,0.8f*s,dark);
+        voxBox(b,-2.2f*s,6.9f*s,-1.25f*s,0.35f*s,0.9f*s,0.35f*s,accent);
+    }else if(cls==2){ // mago cappuccio+bastone
+        voxBox(b,0,8.95f*s,-0.25f*s,3.8f*s,0.85f*s,3.7f*s,dark);
+        voxBox(b,0,9.85f*s,-0.65f*s,2.2f*s,1.25f*s,2.5f*s,dark);
+        voxBox(b,3.75f*s,5.1f*s,0.55f*s,0.5f*s,5.6f*s,0.5f*s,dark);
+        voxBox(b,3.75f*s,8.25f*s,0.55f*s,1.15f*s,1.15f*s,1.15f*s,glow);
+    }else if(cls==3){ // corridore pugnali+cappuccio leggero
+        voxBox(b,0,8.9f*s,-0.45f*s,3.55f*s,0.7f*s,3.35f*s,dark);
+        voxBox(b,-3.55f*s,3.15f*s,0.95f*s,0.42f*s,2.3f*s,0.42f*s,Color{205,214,224,255});
+        voxBox(b,3.55f*s,3.15f*s,0.95f*s,0.42f*s,2.3f*s,0.42f*s,Color{205,214,224,255});
+        voxBox(b,0,2.95f*s,1.0f*s,2.7f*s,0.55f*s,0.4f*s,accent);
+    }else{ // bruto martello+corazza pesante
+        voxBox(b,0,4.35f*s,0.95f*s,4.3f*s,3.1f*s,0.65f*s,dark);
+        voxBox(b,0,4.35f*s,1.35f*s,2.2f*s,1.7f*s,0.35f*s,accent);
+        voxBox(b,4.15f*s,5.6f*s,0.55f*s,0.7f*s,5.4f*s,0.7f*s,dark);
+        voxBox(b,4.15f*s,8.55f*s,0.55f*s,3.1f*s,1.9f*s,1.9f*s,Color{112,108,116,255});
+        voxBox(b,4.15f*s,8.55f*s,1.58f*s,2.0f*s,0.8f*s,0.3f*s,glow);
+    }
+    if(e.elite){ // elite separato: corona oro + gemma
+        for(int i=-1;i<=1;i++)voxBox(b,i*1.05f*s,9.55f*s,0,0.62f*s,1.15f*s,0.62f*s,GOLD);
+        voxBox(b,0,9.05f*s,0,3.15f*s,0.55f*s,3.0f*s,GOLD);
+        voxBox(b,0,9.15f*s,1.58f*s,0.75f*s,0.75f*s,0.3f*s,glow);
+    }
+    float f=std::clamp(e.hp/e.maxHp,0.0f,1.0f);
+    voxBox(b,0,10.35f*s,0,4.4f*s,.35f*s,.2f*s,Color{30,20,28,220});
+    voxBox(b,-(1-f)*2.2f*s,10.40f*s,.12f*s,4.4f*s*f,.3f*s,.22f*s,Color{235,70,60,255});
 }
 static void drawBoss(float time){
     if(!gGame.boss.active||!gGame.boss.alive)return; BossState&b=gGame.boss; float s=0.034f; Vector3 p=b.pos; p.y+=sinf(time*1.6f)*0.012f;
@@ -8982,7 +9157,7 @@ int main(int argc, char** argv) {
         strcmp(autotestView,"lensmove")==0 ||
         strncmp(autotestView,"demo",4)==0 || strcmp(autotestView,"forestdungeon")==0 || strcmp(autotestView,"mountaindungeon")==0 || (strcmp(autotestView,"celestialdungeon")==0||(strcmp(autotestView,"voidcastle")==0||strcmp(autotestView,"voidbridge")==0||strcmp(autotestView,"voidpiazza")==0||strcmp(autotestView,"voidhall")==0||strcmp(autotestView,"articulatedtour")==0)))
         && !gDungeonEntrances.empty()) {
-        int wantKind = (strcmp(autotestView,"demotempo")==0)?4:((strcmp(autotestView,"demoboss")==0)?3:((strcmp(autotestView,"forestdungeon")==0||strcmp(autotestView,"lensforest")==0)?1:((strcmp(autotestView,"mountaindungeon")==0||strcmp(autotestView,"lensmountain")==0)?2:((strcmp(autotestView,"celestialdungeon")==0||(strcmp(autotestView,"voidcastle")==0||strcmp(autotestView,"voidbridge")==0||strcmp(autotestView,"voidpiazza")==0||strcmp(autotestView,"voidhall")==0||strcmp(autotestView,"articulatedtour")==0||strcmp(autotestView,"lenscastle")==0||strcmp(autotestView,"lensmove")==0))?3:0))));
+        int wantKind = (strcmp(autotestView,"demotempo")==0)?4:((strcmp(autotestView,"demoboss")==0||strcmp(autotestView,"demovoid")==0)?3:((strcmp(autotestView,"forestdungeon")==0||strcmp(autotestView,"lensforest")==0||strcmp(autotestView,"demoforest")==0)?1:((strcmp(autotestView,"mountaindungeon")==0||strcmp(autotestView,"lensmountain")==0||strcmp(autotestView,"demomountain")==0)?2:((strcmp(autotestView,"celestialdungeon")==0||(strcmp(autotestView,"voidcastle")==0||strcmp(autotestView,"voidbridge")==0||strcmp(autotestView,"voidpiazza")==0||strcmp(autotestView,"voidhall")==0||strcmp(autotestView,"articulatedtour")==0||strcmp(autotestView,"lenscastle")==0||strcmp(autotestView,"lensmove")==0))?3:0))));
         int entranceIdx=0;
         for(int i=0;i<(int)gDungeonEntrances.size();i++) if(gDungeonEntrances[i].kind==wantKind) entranceIdx=i;
         player.position = {gDungeonEntrances[entranceIdx].x * CUBE_SIZE,
@@ -8999,7 +9174,22 @@ int main(int argc, char** argv) {
             else if(strcmp(autotestView,"demovillage")==0){ /* handled below surface */ }
             else { // democombat / demotempo: nemici vicini allo spawn
                 player.position={gDunSpawn.x*CUBE_SIZE,CUBE_SIZE,gDunSpawn.y*CUBE_SIZE};
-                for(int i=0;i<std::min(6,(int)gGame.enemies.size());i++){float a=i*1.05f;gGame.enemies[i].pos={player.position.x+sinf(a)*0.17f,CUBE_SIZE,player.position.z-cosf(a)*0.17f};gGame.enemies[i].type=i%8;}
+                { // Demo: celle camminabili, distanziate tra loro e dal player (niente muri/void)
+                    std::vector<Vector3> placed;
+                    for(int i=0;i<std::min(8,(int)gGame.enemies.size());i++){
+                        gGame.enemies[i].type=i%5; gGame.enemies[i].elite=(i==7);
+                        float bestScore=-1; Vector3 best=player.position;
+                        for(int dz=-20;dz<=20;dz++)for(int dx=-20;dx<=20;dx++){
+                            Vector3 c={player.position.x+dx*CUBE_SIZE,CUBE_SIZE,player.position.z+dz*CUBE_SIZE};
+                            float pd=hypotf(c.x-player.position.x,c.z-player.position.z);
+                            if(pd<0.17f||pd>0.36f||!dungeonWalkableWorld(c.x,c.z))continue;
+                            float minD=pd;
+                            for(auto&p:placed)minD=std::min(minD,hypotf(c.x-p.x,c.z-p.z));
+                            float score=minD-fabsf(pd-0.25f)*0.35f;
+                            if(score>bestScore){bestScore=score;best=c;}
+                        }
+                        gGame.enemies[i].pos=best; placed.push_back(best);
+                    } }
                 gGame.attackTimer=0.3f;
             }
         }
@@ -10123,6 +10313,7 @@ int main(int argc, char** argv) {
             }
             if (autotestFrame >= autotestFrames || articulatedTourFinished) {
                 if (autotestShot) TakeScreenshot(autotestShot);
+                if (inDungeon) printSeparationAudit(player.position);
                 int measured = std::max(1, autotestFrame - 6);
                 double avgMs = autotestFrameMsTotal / (double)measured;
                 printf("AUTOTEST frames=%d avg_frame_ms=%.2f max_frame_ms=%.2f fps=%.1f drawn_chunks=%d drawn_vertices=%ld micro_quads=%ld micro_vertices=%ld micro_max_chunk_quads=%d scatter_instances=%d scatter_vertices=%d small_near_instances=%d small_near_vertices=%ld small_near_quads=%ld small_far_instances=%d small_far_vertices=%ld small_far_quads=%ld player=%.3f,%.3f,%.3f\n",
