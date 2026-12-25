@@ -8283,18 +8283,61 @@ static const GearSetDef GEAR_SETS[30] = {
 static const char* GEAR_PIECES[7] = {"Arma","Scudo","Elmo","Corazza","Spallacci","Stivali","Talismano"};
 static const char* MATERIAL_NAMES[6] = {"Funghi","Carne","Foglie","Minerali","Cristalli","Essenze/Sabbia"};
 static const char* ORDER_NAMES[6] = {"funghi","carne","foglie","minerali","cristalli","essenze"};
-struct Enemy { Vector3 pos; float hp,maxHp,speed,dmg,cooldown,phase; int type; bool alive=true, elite=false; };
-struct BossState { bool active=false, alive=false; Vector3 pos; float hp=1,maxHp=1,cooldown=0,telegraph=0,phase=0; int type=0; const char* name=""; };
+struct Enemy { Vector3 pos; float hp,maxHp,speed,dmg,cooldown,phase; int type; bool alive=true, elite=false;
+    std::vector<Vector2> path; size_t pathIdx=0; float pathTimer=0, shotCd=1.0f; };
+struct Projectile { Vector3 pos, vel; float dmg=5, life=2.0f; Color color=WHITE; bool alive=true; };
+// 25 boss unici: 5 categorie dungeon x 5 Piani Maestri.
+// archetype: 0 angelo caduto, 1 guardiano, 2 drago, 3 ofanim (ruote/occhi),
+// 4 serafino (sei ali), 5 ancestrale tipo Evangelion (maschera/nucleo/braccia lunghe)
+// pattern: 0 AoE, 1 radiale, 2 carica, 3 evocazione scheletri, 4 raggi, 5 rallenta tempo
+struct BossDef { const char* name; const char* title; int archetype, pattern, weakness;
+    Color main, accent, glow; float scale, hpMul, dmgMul, speedMul; };
+static const BossDef BOSS_DEFS[25] = {
+ // Sotterraneo / Cristallo
+ {"CHERUBINO DI VETRO","Guardiano della prima vena",0,0,0,{232,244,248,255},{92,205,235,255},{170,250,255,255},0.92f,0.90f,0.90f,1.00f},
+ {"OFANIM DI CRISTALLO","Ruote piene di occhi",3,4,1,{214,240,250,255},{70,160,220,255},{255,240,170,255},1.00f,1.05f,1.00f,0.92f},
+ {"SERAFINO DELLA MINIERA","Sei ali nella roccia viva",4,1,2,{240,238,226,255},{210,170,80,255},{150,240,255,255},1.08f,1.20f,1.08f,0.95f},
+ {"ANGELO PRISMA","Giudizio rifratto",0,4,3,{248,240,255,255},{220,90,180,255},{120,240,255,255},1.14f,1.38f,1.16f,1.02f},
+ {"METATRON CRISTALLO","La voce sotto la montagna",5,1,0,{236,248,255,255},{255,70,70,255},{170,250,255,255},1.28f,1.65f,1.30f,0.90f},
+ // Forestale
+ {"CHERUBINO DI MUSCHIO","Custode delle radici",0,3,1,{226,238,205,255},{86,150,66,255},{190,255,150,255},0.92f,0.92f,0.88f,1.05f},
+ {"OFANIM DEL BOSCO","Occhi tra le foglie",3,3,2,{220,236,205,255},{62,120,52,255},{255,220,120,255},1.00f,1.08f,0.98f,0.95f},
+ {"SERAFINO VERDE","Sei ali di foglie e luce",4,1,3,{238,248,220,255},{70,170,90,255},{255,240,170,255},1.08f,1.22f,1.06f,1.00f},
+ {"ANGELO DELLE RADICI","Il bosco si alza in piedi",5,2,0,{232,240,214,255},{110,72,42,255},{150,255,150,255},1.16f,1.40f,1.18f,1.00f},
+ {"GABRIELE DELLA FORESTA","Annuncio tra gli alberi giganti",4,4,1,{248,252,232,255},{255,190,80,255},{190,255,190,255},1.28f,1.68f,1.28f,0.96f},
+ // Montano
+ {"GUARDIANO DI PIETRA","Sentinella della prima cresta",1,2,2,{150,152,160,255},{255,150,64,255},{255,210,140,255},0.96f,1.02f,0.98f,0.88f},
+ {"OFANIM DI ROCCIA","Ruote di granito e fuoco",3,0,3,{196,188,180,255},{196,92,44,255},{255,170,80,255},1.04f,1.14f,1.05f,0.88f},
+ {"SERAFINO VULCANO","Ali di cenere e lava",4,1,0,{238,220,205,255},{220,80,40,255},{255,190,90,255},1.12f,1.30f,1.14f,0.94f},
+ {"COLOSSO ANCESTRALE","La montagna con una maschera",5,2,1,{170,164,158,255},{255,70,50,255},{255,170,80,255},1.22f,1.48f,1.24f,0.86f},
+ {"MICHELE DELLA VETTA","Spada sopra le nuvole",0,4,2,{248,242,230,255},{255,190,80,255},{255,240,190,255},1.32f,1.75f,1.34f,0.98f},
+ // Castello Void
+ {"ANGELO CADUTO","Esule del castello vuoto",0,0,3,{238,230,220,255},{190,52,62,255},{255,190,120,255},1.00f,1.00f,1.00f,1.00f},
+ {"OFANIM DEL VOID","Ruote nel nulla, occhi ovunque",3,4,0,{226,214,250,255},{140,84,220,255},{255,120,200,255},1.08f,1.16f,1.08f,0.94f},
+ {"SERAFINO D'OMBRA","Sei ali nere, luce viola",4,1,1,{92,72,140,255},{210,120,255,255},{255,150,255,255},1.16f,1.34f,1.16f,1.02f},
+ {"ANGELO EVANGELION","Maschera, nucleo, ali di luce",5,2,2,{150,120,220,255},{255,60,60,255},{255,180,120,255},1.26f,1.55f,1.26f,1.04f},
+ {"LUCIFERO ANCESTRALE","Il primo nome nel void",5,1,3,{248,238,230,255},{255,50,60,255},{210,140,255,255},1.40f,1.90f,1.42f,1.00f},
+ // Tempo
+ {"CUSTODE DELLA SABBIA","Clessidra con le ali",0,5,0,{240,226,196,255},{214,170,84,255},{110,230,220,255},0.96f,0.98f,0.94f,1.02f},
+ {"OFANIM DELL'OROLOGIO","Ingranaggi pieni di occhi",3,5,1,{238,228,200,255},{170,130,60,255},{255,244,190,255},1.05f,1.14f,1.02f,0.94f},
+ {"SERAFINO DELLE ORE","Sei ali, dodici rintocchi",4,1,2,{248,240,214,255},{210,170,80,255},{160,240,230,255},1.14f,1.32f,1.12f,0.98f},
+ {"ANGELO DEL LOOP","Muore e ritorna uguale",5,5,3,{232,220,205,255},{255,80,70,255},{140,240,230,255},1.24f,1.52f,1.22f,1.04f},
+ {"CRONOS ANCESTRALE","Padre di tutti i dungeon",5,1,0,{252,244,220,255},{255,60,60,255},{255,230,150,255},1.42f,1.95f,1.45f,0.96f},
+};
+static const char* BOSS_PATTERN_NAMES[6]={"attacco ad area","onde radiali","carica ancestrale","evoca scheletri","raggi di luce","rallenta il tempo"};
+struct BossState { bool active=false, alive=false; Vector3 pos; float hp=1,maxHp=1,cooldown=0,telegraph=0,phase=0;
+    int type=0, defIdx=0, pattern=0, weakness=0; const char* name=""; const char* title="";
+    float scale=1.0f, dmgMul=1.0f, speedMul=1.0f, chargeTimer=0; Vector3 chargeDir={0,0,0}; };
 struct GameState {
     HeroState heroes[4]; int active=0;
     int dungeonLevel[5]={1,1,1,1,1}; int currentKind=0; bool master=false; int masterTier=0;
-    int villageLevel=1; float villageProgress=0.25f; int buildStage=1; float buildTimer=0;
+    int villageLevel=1; float villageProgress=0.25f; int buildStage=1; float buildTimer=0; float villageClock=0;
     int gold=250; int materials[6]={6,4,8,5,2,1};
     int runGold=0; int runMaterials[6]={}; std::vector<std::pair<int,int>> runGear;
     bool owned[30][7]={}; int equippedSet=0; int weaponUpgrade=0; int enchant=0; int potions=2;
     int orders[4]={4,0,3,5}; int menu=0; int menuSel=0; // 1 inventario 2 villaggio
-    float attackTimer=0, abilityCd=0, rollTimer=0, invuln=0, messageTimer=0, time=0;
-    char message[160]=""; std::vector<Enemy> enemies; BossState boss;
+    float attackTimer=0, abilityCd=0, rollTimer=0, invuln=0, messageTimer=0, time=0, slowTimer=0;
+    char message[160]=""; std::vector<Enemy> enemies; std::vector<Projectile> projectiles; BossState boss;
     bool objectiveDone=false, playerDead=false, completedRun=false; int kills=0;
     uint32_t rng=12345;
 };
@@ -8348,10 +8391,11 @@ static void resolveOrders(bool insideDungeon){
     }
 }
 static void villageAdvance(bool completed){
-    gGame.buildStage=std::min(12,gGame.buildStage+1);
-    gGame.villageProgress=std::min(1.0f,gGame.villageProgress+(completed?0.22f:0.10f));
-    if(gGame.villageProgress>=1.0f){ gGame.villageProgress=0.15f; }
-    gameMessage("Villaggio: cantiere avanzato, nuova casa/servizio visibile");
+    // Ogni dungeon aggiunge qualcosa di visibile; il livello resta definito dal Piano Maestro.
+    gGame.villageProgress+=(completed?0.34f:0.16f);
+    while(gGame.villageProgress>=1.0f&&gGame.buildStage<24){gGame.villageProgress-=1.0f;gGame.buildStage++;}
+    if(gGame.buildStage>=24)gGame.villageProgress=1.0f;
+    gameMessage("Villaggio vivo: cantiere %d/24, qualcosa e' cambiato",gGame.buildStage);
 }
 // Raggi di collisione coerenti con l'ingombro visivo voxel: niente compenetrazione.
 static float enemyRadius(const Enemy& e){
@@ -8372,6 +8416,59 @@ static void moveActorWalkable(Vector3& pos,float dx,float dz){
     if(dx!=0&&dungeonWalkableWorld(pos.x+dx,pos.z))pos.x+=dx;
     if(dz!=0&&dungeonWalkableWorld(pos.x,pos.z+dz))pos.z+=dz;
 }
+static bool dungeonCellWalkable(int x,int z){
+    return x>1&&x<DUN_X-2&&z>1&&z<DUN_Z-2&&gDunCarved[dunMapIdx(x,z)]&&!gDunBlocked[dunMapIdx(x,z)];
+}
+static bool dungeonLineOfSight(Vector3 a,Vector3 b){
+    float dist=hypotf(b.x-a.x,b.z-a.z); int steps=std::max(1,(int)(dist/(CUBE_SIZE*1.5f)));
+    for(int i=1;i<steps;i++){float t=(float)i/steps;
+        if(!dungeonWalkableWorld(a.x+(b.x-a.x)*t,a.z+(b.z-a.z)*t))return false;}
+    return true;
+}
+// A* vero sulla griglia dungeon (8 direzioni, niente taglio angoli, penalita' muri).
+static bool findEnemyPath(Vector3 from,Vector3 to,std::vector<Vector2>& out){
+    out.clear();
+    auto nearest=[&](Vector3 w){int cx=(int)(w.x/CUBE_SIZE),cz=(int)(w.z/CUBE_SIZE);
+        if(dungeonCellWalkable(cx,cz))return std::pair<int,int>{cx,cz};
+        for(int r=1;r<14;r++)for(int dz=-r;dz<=r;dz++)for(int dx=-r;dx<=r;dx++)
+            if(dungeonCellWalkable(cx+dx,cz+dz))return std::pair<int,int>{cx+dx,cz+dz};
+        return std::pair<int,int>{cx,cz};};
+    auto start=nearest(from), goal=nearest(to);
+    if(!dungeonCellWalkable(start.first,start.second)||!dungeonCellWalkable(goal.first,goal.second))return false;
+    const float INF=1e30f; int N=DUN_X*DUN_Z;
+    std::vector<float> dist((size_t)N,INF); std::vector<int> parent((size_t)N,-1);
+    using Node=std::tuple<float,float,int,int>;
+    std::priority_queue<Node,std::vector<Node>,std::greater<Node>> pq;
+    auto idx=[&](int x,int z){return x*DUN_Z+z;};
+    dist[idx(start.first,start.second)]=0; pq.push({0,0,start.first,start.second});
+    const int dirs[8][2]={{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}};
+    int expanded=0;
+    while(!pq.empty()&&expanded<26000){
+        auto [f,g,x,z]=pq.top();pq.pop();(void)f;expanded++;
+        if(g>dist[idx(x,z)]+0.001f)continue;
+        if(x==goal.first&&z==goal.second)break;
+        for(auto&d:dirs){int nx=x+d[0],nz=z+d[1];
+            if(!dungeonCellWalkable(nx,nz))continue;
+            if(d[0]&&d[1]&&(!dungeonCellWalkable(x+d[0],z)||!dungeonCellWalkable(x,z+d[1])))continue;
+            float cost=g+((d[0]&&d[1])?1.414f:1.0f);
+            for(int dz=-1;dz<=1;dz++)for(int dx=-1;dx<=1;dx++)
+                if((dx||dz)&&!dungeonCellWalkable(nx+dx,nz+dz))cost+=0.16f; // resta al centro corridoi
+            int ni=idx(nx,nz);
+            if(cost<dist[ni]){dist[ni]=cost;parent[ni]=idx(x,z);
+                float h=hypotf((float)(goal.first-nx),(float)(goal.second-nz));
+                pq.push({cost+h,cost,nx,nz});}}
+    }
+    int gi=idx(goal.first,goal.second);
+    if(dist[gi]>=INF/2)return false;
+    std::vector<Vector2> rev;
+    for(int cur=gi;cur!=-1;cur=parent[cur]){int x=cur/DUN_Z,z=cur%DUN_Z;
+        rev.push_back({(x+0.5f)*CUBE_SIZE,(z+0.5f)*CUBE_SIZE});
+        if(cur==idx(start.first,start.second))break;}
+    std::reverse(rev.begin(),rev.end());
+    // Semplifica: waypoint ogni 3 celle + ultimo, movimento fluido senza zigzag.
+    for(size_t i=1;i<rev.size();i++) if(i%3==0||i+1==rev.size())out.push_back(rev[i]);
+    return !out.empty();
+}
 static void resolveActorSeparation(Vector3 playerPos){
     // Solver posizionale: anche se steering/spawn li avvicinano, i corpi non si compenetrano.
     for(int iter=0;iter<4;iter++){
@@ -8381,7 +8478,7 @@ static void resolveActorSeparation(Vector3 playerPos){
             if(dist<need){ if(dist<0.0001f){dx=sinf(a.phase);dz=-cosf(a.phase);dist=1;}
                 float push=need-dist; moveActorWalkable(a.pos,dx/dist*push,dz/dist*push); }
             if(gGame.boss.active&&gGame.boss.alive){
-                need=enemyRadius(a)+BOSS_RADIUS+0.010f;
+                need=enemyRadius(a)+BOSS_RADIUS*gGame.boss.scale+0.010f;
                 dx=a.pos.x-gGame.boss.pos.x;dz=a.pos.z-gGame.boss.pos.z;dist=hypotf(dx,dz);
                 if(dist<need){ if(dist<0.0001f){dx=sinf(a.phase+1.7f);dz=-cosf(a.phase+1.7f);dist=1;}
                     float push=need-dist; moveActorWalkable(a.pos,dx/dist*push,dz/dist*push); } }
@@ -8410,16 +8507,20 @@ static void printSeparationAudit(Vector3 playerPos){
     fflush(stdout);
 }
 static void spawnDungeonActors(int kind,int level,bool master){
-    gGame.currentKind=kind; gGame.master=master; gGame.masterTier=master?(level/5):0;
-    gGame.enemies.clear(); gGame.boss=BossState{}; gGame.objectiveDone=false; gGame.completedRun=false; gGame.kills=0;
+    gGame.currentKind=kind; gGame.master=master; gGame.masterTier=master?std::clamp((level+4)/5,1,5):0;
+    gGame.enemies.clear(); gGame.projectiles.clear(); gGame.boss=BossState{}; gGame.objectiveDone=false; gGame.completedRun=false; gGame.kills=0;
     gGame.runGold=0; for(int i=0;i<6;i++)gGame.runMaterials[i]=0; gGame.runGear.clear();
     int count=std::min(34,12+level*2+(master?8:0));
     if(master){ // boss noto prima degli spawn: i mostri non nascono dentro il boss
         gGame.boss.active=true; gGame.boss.alive=true;
         gGame.boss.pos={gDunAltar.x*CUBE_SIZE,CUBE_SIZE,gDunAltar.y*CUBE_SIZE};
-        gGame.boss.type=(kind+gGame.masterTier)%3;
-        gGame.boss.name=gGame.boss.type==0?"ANGELO CADUTO":(gGame.boss.type==1?"GUARDIANO CORAZZATO":"DRAGO DI CRISTALLO");
-        gGame.boss.maxHp=gGame.boss.hp=650.0f+level*130.0f; gGame.boss.cooldown=2.0f;
+        const BossDef& bd=BOSS_DEFS[std::clamp(kind,0,4)*5+(gGame.masterTier-1)];
+        gGame.boss.defIdx=std::clamp(kind,0,4)*5+(gGame.masterTier-1);
+        gGame.boss.type=bd.archetype; gGame.boss.pattern=bd.pattern; gGame.boss.weakness=bd.weakness;
+        gGame.boss.name=bd.name; gGame.boss.title=bd.title; gGame.boss.scale=bd.scale;
+        gGame.boss.dmgMul=bd.dmgMul; gGame.boss.speedMul=bd.speedMul;
+        float ngPlus=1.0f+std::max(0,level-25)*0.06f;
+        gGame.boss.maxHp=gGame.boss.hp=(620.0f+level*118.0f)*bd.hpMul*ngPlus; gGame.boss.cooldown=2.2f;
     }
     for(int attempt=0;(int)gGame.enemies.size()<count && attempt<count*24 && !gDunRooms.empty();attempt++){
         int n=(int)gGame.enemies.size();
@@ -8430,12 +8531,16 @@ static void spawnDungeonActors(int kind,int level,bool master){
         Enemy e; e.pos={(x+.5f)*CUBE_SIZE,CUBE_SIZE,(z+.5f)*CUBE_SIZE};
         e.type=n%5; e.elite=(n%9==8); // solo scheletri: 5 classi, variante dal dungeon
         if(!enemySpawnClear(e.pos,enemyRadius(e))) continue;
-        float scale=(1.0f+level*0.16f)*(e.elite?2.6f:1.0f);
-        e.maxHp=e.hp=(34+gameRand()%28)*scale; e.dmg=(5+level*1.4f)*(e.elite?1.8f:1.0f);
-        e.speed=(0.16f+gameRandf()*0.08f)*(e.type==3?1.35f:(e.type==4?0.62f:1.0f)); e.cooldown=gameRandf(); e.phase=gameRandf()*6.28f;
+        float scale=(1.0f+level*0.14f)*(e.elite?2.7f:1.0f);
+        float classHp=e.type==4?1.85f:(e.type==3?0.72f:(e.type==1||e.type==2?0.85f:1.0f));
+        float classDmg=e.type==4?1.55f:(e.type==3?0.78f:(e.type==2?1.18f:1.0f));
+        e.maxHp=e.hp=(36+gameRand()%26)*scale*classHp;
+        e.dmg=(4.5f+level*1.25f)*classDmg*(e.elite?1.75f:1.0f);
+        e.speed=(0.155f+gameRandf()*0.07f)*(e.type==3?1.42f:(e.type==4?0.60f:(e.type==1?0.92f:1.0f)));
+        e.cooldown=gameRandf(); e.phase=gameRandf()*6.28f; e.pathTimer=gameRandf()*0.5f; e.shotCd=0.8f+gameRandf();
         gGame.enemies.push_back(e);
     }
-    printf("GAME_SPAWN kind=%d level=%d master=%d enemies=%d boss=%d\n",kind,level,master?1:0,(int)gGame.enemies.size(),gGame.boss.active?1:0); fflush(stdout);
+    printf("GAME_SPAWN kind=%d level=%d master=%d enemies=%d boss=%d bossDef=%d bossName=%s pattern=%d weakness=%d\n",kind,level,master?1:0,(int)gGame.enemies.size(),gGame.boss.active?1:0,gGame.boss.defIdx,gGame.boss.name,gGame.boss.pattern,gGame.boss.weakness); fflush(stdout);
 }
 static void awardGearPiece(int set,int piece,bool runLoot){
     set=std::clamp(set,0,29); piece=std::clamp(piece,0,6);
@@ -8474,7 +8579,7 @@ static void damagePlayer(float dmg){
     if(gGame.heroes[gGame.active].hp<=0){ gGame.heroes[gGame.active].hp=0; gGame.playerDead=true; }
 }
 static void playerAttack(Vector3 playerPos,float yaw,bool ability){
-    gGame.attackTimer=0.32f; if(ability)gGame.abilityCd=2.2f;
+    gGame.attackTimer=0.32f; if(ability)gGame.abilityCd=gGame.active==2?2.8f:(gGame.active==3?1.8f:2.2f);
     Vector3 fwd={sinf(yaw),0,-cosf(yaw)}; float range=ability?0.34f:0.20f;
     float dmg=heroAtk(gGame.active)*(ability?1.9f:1.0f);
     float d,df,s,crit,mag; gearTotals(d,df,s,crit,mag);
@@ -8483,15 +8588,20 @@ static void playerAttack(Vector3 playerPos,float yaw,bool ability){
         if(dist<range&&(ability||(to.x*fwd.x+to.z*fwd.z)>-0.02f)){ e.hp-=dmg; if(e.hp<=0){e.alive=false;gGame.kills++;gGame.runGold+=e.elite?90:18;gGame.runMaterials[gameRand()%6]+=e.elite?3:1;
             if(e.elite)awardGearPiece((gGame.currentKind*5+gGame.dungeonLevel[gGame.currentKind])%30,gameRand()%7,true);} } }
     if(gGame.boss.active&&gGame.boss.alive){ float dist=hypotf(gGame.boss.pos.x-playerPos.x,gGame.boss.pos.z-playerPos.z);
-        if(dist<range+0.22f){ gGame.boss.hp-=dmg; if(gGame.boss.hp<=0){ gGame.boss.alive=false; gGame.objectiveDone=true;
+        if(dist<range+0.24f*gGame.boss.scale){ float bdmg=dmg*(gGame.active==gGame.boss.weakness?1.38f:1.0f); gGame.boss.hp-=bdmg; if(gGame.boss.hp<=0){ gGame.boss.alive=false; gGame.objectiveDone=true;
             int set=(gGame.currentKind*5+std::max(0,gGame.masterTier-1))%30;
             for(int i=0;i<7;i++)gGame.runGear.push_back({set,i});
             gGame.runGold+=600; gameMessage("Piano Maestro: SET COMPLETO %s garantito!",GEAR_SETS[set].name); } } }
 }
 static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool nearVillage,bool autotest){
     gGame.time+=dt; gGame.attackTimer=std::max(0.0f,gGame.attackTimer-dt); gGame.abilityCd=std::max(0.0f,gGame.abilityCd-dt);
-    gGame.rollTimer=std::max(0.0f,gGame.rollTimer-dt); gGame.invuln=std::max(0.0f,gGame.invuln-dt); gGame.messageTimer=std::max(0.0f,gGame.messageTimer-dt);
-    if(!inDungeon){ gGame.buildTimer+=dt; if(gGame.buildTimer>18.0f){gGame.buildTimer=0;gGame.villageProgress=std::min(1.0f,gGame.villageProgress+0.04f);} }
+    gGame.rollTimer=std::max(0.0f,gGame.rollTimer-dt); gGame.invuln=std::max(0.0f,gGame.invuln-dt); gGame.messageTimer=std::max(0.0f,gGame.messageTimer-dt); gGame.slowTimer=std::max(0.0f,gGame.slowTimer-dt); gGame.villageClock+=dt;
+    if(!inDungeon){ // tempo reale simulato: i cantieri avanzano anche guardando
+        gGame.buildTimer+=dt;
+        if(gGame.buildStage<24){ gGame.villageProgress+=dt/150.0f;
+            if(gGame.villageProgress>=1.0f){gGame.villageProgress=0.05f;gGame.buildStage++;
+                gameMessage("Villaggio: nuovo stadio cantiere %d/24 completato",gGame.buildStage);} }
+    }
     // Menu: Start/Back o Tab inventario; Y/V villaggio quando vicino (o demo)
     if(IsKeyPressed(KEY_TAB)||gameButton(GAMEPAD_BUTTON_MIDDLE_LEFT)||gameButton(GAMEPAD_BUTTON_MIDDLE_RIGHT)) gGame.menu=(gGame.menu==1?0:1);
     if((IsKeyPressed(KEY_V)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_UP))&&!inDungeon&&(nearVillage||autotest)) gGame.menu=(gGame.menu==2?0:2);
@@ -8523,15 +8633,37 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
     if(prev||next){ if(!inDungeon||gGame.master){ gGame.active=(gGame.active+(next?1:3))%4; gameMessage("Personaggio: %s (%s)",HERO_DEFS[gGame.active].name,HERO_DEFS[gGame.active].element); }
         else gameMessage("Switch solo nei Piani Maestri"); }
     if(IsKeyPressed(KEY_J)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_LEFT)) playerAttack(playerPos,yaw,false);
-    if((IsKeyPressed(KEY_L)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_UP))&&gGame.abilityCd<=0) playerAttack(playerPos,yaw,true);
-    if(IsKeyPressed(KEY_K)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT)) gGame.rollTimer=0.32f;
+    if((IsKeyPressed(KEY_L)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_UP)||gameButton(GAMEPAD_BUTTON_RIGHT_TRIGGER_2))&&gGame.abilityCd<=0) playerAttack(playerPos,yaw,true);
+    if(IsKeyPressed(KEY_K)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT)||gameButton(GAMEPAD_BUTTON_LEFT_TRIGGER_2)) gGame.rollTimer=0.32f;
     if((IsKeyPressed(KEY_H)||gameButton(GAMEPAD_BUTTON_LEFT_FACE_RIGHT))&&gGame.potions>0){gGame.potions--;gGame.heroes[gGame.active].hp=std::min(HERO_DEFS[gGame.active].hp+(gGame.heroes[gGame.active].level-1)*12,gGame.heroes[gGame.active].hp+45);gameMessage("Pozione usata");}
     if(!inDungeon) return;
-    for(auto&e:gGame.enemies){ if(!e.alive)continue; e.cooldown-=dt;
+    for(auto&e:gGame.enemies){ if(!e.alive)continue; e.cooldown-=dt; e.shotCd-=dt; e.pathTimer-=dt;
         float dx=playerPos.x-e.pos.x,dz=playerPos.z-e.pos.z,dist=hypotf(dx,dz);
-        float vx=0,vz=0, stopDist=enemyRadius(e)+PLAYER_RADIUS+0.012f;
-        if(dist<0.52f&&dist>stopDist){ vx+=dx/dist; vz+=dz/dist; }
-        // Avoidance: repulsione morbida prima del contatto, tangenziale per scivolare attorno.
+        bool ranged=(e.type==1||e.type==2);
+        float stopDist=enemyRadius(e)+PLAYER_RADIUS+(ranged?0.30f:0.012f);
+        float vx=0,vz=0;
+        if(dist<1.35f){
+            bool los=dungeonLineOfSight(e.pos,playerPos);
+            Vector3 target=playerPos;
+            if(!los||dist>0.55f){ // A* attorno a muri/props, ripianifica sfalsato
+                if(e.pathTimer<=0){e.pathTimer=0.45f+fmodf(e.phase,0.35f);
+                    std::vector<Vector2> np;
+                    if(findEnemyPath(e.pos,playerPos,np)){e.path=std::move(np);e.pathIdx=0;}}
+                while(e.pathIdx<e.path.size()&&hypotf(e.path[e.pathIdx].x-e.pos.x,e.path[e.pathIdx].y-e.pos.z)<CUBE_SIZE*2.2f)e.pathIdx++;
+                if(e.pathIdx<e.path.size())target={e.path[e.pathIdx].x,e.pos.y,e.path[e.pathIdx].y};
+            }
+            float tx=target.x-e.pos.x,tz=target.z-e.pos.z,td=hypotf(tx,tz);
+            if(td>0.001f&&(dist>stopDist||!los)){vx+=tx/td;vz+=tz/td;}
+            if(ranged&&los&&dist<0.24f&&dist>0.001f){vx-=dx/dist*1.2f;vz-=dz/dist*1.2f;} // arciere/mago mantengono distanza
+            if(ranged&&los&&dist<0.62f&&e.shotCd<=0){ // proiettile scheletro
+                e.shotCd=e.type==1?1.55f:2.05f;
+                Projectile pr; pr.pos={e.pos.x,e.pos.y+0.085f,e.pos.z};
+                float lead=0.55f; pr.vel={dx/dist*lead,0,dz/dist*lead};
+                pr.dmg=e.dmg*(e.type==2?1.15f:0.9f); pr.life=1.6f;
+                pr.color=e.type==1?Color{255,240,190,255}:Color{170,220,255,255};
+                gGame.projectiles.push_back(pr);
+            }
+        }
         for(const auto&o:gGame.enemies){ if(!o.alive||&o==&e)continue;
             float ox=e.pos.x-o.pos.x,oz=e.pos.z-o.pos.z,od=hypotf(ox,oz);
             float range=enemyRadius(e)+enemyRadius(o)+0.055f;
@@ -8539,17 +8671,49 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
                 float w=(range-od)/range; vx+=(ox/od)*w*1.8f+(-oz/od)*w*0.45f; vz+=(oz/od)*w*1.8f+(ox/od)*w*0.45f; } }
         if(gGame.boss.active&&gGame.boss.alive){
             float ox=e.pos.x-gGame.boss.pos.x,oz=e.pos.z-gGame.boss.pos.z,od=hypotf(ox,oz);
-            float range=enemyRadius(e)+BOSS_RADIUS+0.07f;
+            float range=enemyRadius(e)+BOSS_RADIUS*gGame.boss.scale+0.07f;
             if(od<range&&od>0.0001f){ float w=(range-od)/range; vx+=(ox/od)*w*2.2f; vz+=(oz/od)*w*2.2f; } }
         float vl=hypotf(vx,vz);
         if(vl>0.001f){ float step=e.speed*dt/std::max(1.0f,vl);
             moveActorWalkable(e.pos,vx*step,vz*step); } }
+    for(auto&pr:gGame.projectiles){ if(!pr.alive)continue; pr.life-=dt;
+        pr.pos.x+=pr.vel.x*dt; pr.pos.z+=pr.vel.z*dt;
+        if(pr.life<=0||!dungeonWalkableWorld(pr.pos.x,pr.pos.z))pr.alive=false;
+        else if(hypotf(pr.pos.x-playerPos.x,pr.pos.z-playerPos.z)<PLAYER_RADIUS+0.018f){damagePlayer(pr.dmg);pr.alive=false;} }
+    gGame.projectiles.erase(std::remove_if(gGame.projectiles.begin(),gGame.projectiles.end(),
+        [](const Projectile&pr){return !pr.alive;}),gGame.projectiles.end());
     if(gGame.boss.active&&gGame.boss.alive){ BossState&b=gGame.boss; b.cooldown-=dt; b.phase=b.hp>b.maxHp*0.66f?0:(b.hp>b.maxHp*0.33f?1:2);
         float dx=playerPos.x-b.pos.x,dz=playerPos.z-b.pos.z,dist=hypotf(dx,dz);
-        if(b.telegraph>0){ b.telegraph-=dt; if(b.telegraph<=0&&dist<0.42f)damagePlayer(24+gGame.dungeonLevel[gGame.currentKind]*3); }
-        else if(dist<0.85f&&dist>BOSS_RADIUS+PLAYER_RADIUS+0.03f){
-            moveActorWalkable(b.pos,dx/dist*(0.055f+b.phase*0.018f)*dt,dz/dist*(0.055f+b.phase*0.018f)*dt); }
-        if(b.cooldown<=0&&dist<0.75f){b.cooldown=b.phase==2?2.0f:3.0f;b.telegraph=0.85f;gameMessage("%s prepara attacco ad area!",b.name);} }
+        float bossDmg=(20.0f+gGame.dungeonLevel[gGame.currentKind]*2.6f)*b.dmgMul*(b.phase==2?1.25f:1.0f);
+        if(b.chargeTimer>0){ b.chargeTimer-=dt;
+            moveActorWalkable(b.pos,b.chargeDir.x*(0.62f+b.phase*0.12f)*dt,b.chargeDir.z*(0.62f+b.phase*0.12f)*dt);
+            if(dist<BOSS_RADIUS*b.scale+PLAYER_RADIUS+0.05f)damagePlayer(bossDmg*1.15f);
+        } else if(b.telegraph>0){ b.telegraph-=dt;
+            if(b.telegraph<=0){
+                if(b.pattern==0){ if(dist<0.46f*b.scale)damagePlayer(bossDmg); }
+                else if(b.pattern==1){ for(int k=0;k<10+b.phase*4;k++){float a=k*6.28318f/(10+b.phase*4)+b.phase;
+                        Projectile pr;pr.pos={b.pos.x,b.pos.y+0.16f,b.pos.z};pr.vel={sinf(a)*0.42f,0,-cosf(a)*0.42f};
+                        pr.dmg=bossDmg*0.62f;pr.life=1.8f;pr.color=BOSS_DEFS[b.defIdx].glow;gGame.projectiles.push_back(pr);} }
+                else if(b.pattern==2){ if(dist>0.001f){b.chargeDir={dx/dist,0,dz/dist};b.chargeTimer=0.72f;} }
+                else if(b.pattern==3){ int spawned=0;
+                    for(int k=0;k<3+b.phase&&spawned<5;k++){ Enemy e; float a=k*2.1f+gGame.time;
+                        e.pos={b.pos.x+sinf(a)*0.34f*b.scale,CUBE_SIZE,b.pos.z-cosf(a)*0.34f*b.scale};
+                        e.type=k%5; e.elite=false; if(!dungeonWalkableWorld(e.pos.x,e.pos.z)||!enemySpawnClear(e.pos,enemyRadius(e)))continue;
+                        int lvl=gGame.dungeonLevel[gGame.currentKind]; float sc=1.0f+lvl*0.14f;
+                        e.maxHp=e.hp=38*sc;e.dmg=(4.5f+lvl*1.25f);e.speed=0.17f;e.cooldown=0.6f;e.phase=a;e.pathTimer=0.2f;e.shotCd=1.2f;
+                        gGame.enemies.push_back(e);spawned++; }
+                    gameMessage("%s evoca %d scheletri",b.name,spawned); }
+                else if(b.pattern==4){ for(int k=-1;k<=1;k++){float a=atan2f(dx,-dz)+k*0.22f;
+                        Projectile pr;pr.pos={b.pos.x,b.pos.y+0.22f,b.pos.z};pr.vel={sinf(a)*0.68f,0,-cosf(a)*0.68f};
+                        pr.dmg=bossDmg*0.78f;pr.life=1.5f;pr.color=BOSS_DEFS[b.defIdx].glow;gGame.projectiles.push_back(pr);} }
+                else { gGame.slowTimer=2.4f; if(dist<0.55f*b.scale)damagePlayer(bossDmg*0.55f);
+                    gameMessage("Il tempo rallenta: movimento ridotto"); }
+            }
+        } else if(dist<0.95f&&dist>BOSS_RADIUS*b.scale+PLAYER_RADIUS+0.04f){
+            float sp=(0.052f+b.phase*0.016f)*b.speedMul;
+            moveActorWalkable(b.pos,dx/dist*sp*dt,dz/dist*sp*dt); }
+        if(b.cooldown<=0&&dist<0.85f&&b.chargeTimer<=0){b.cooldown=b.phase==2?1.9f:(b.phase==1?2.5f:3.1f);b.telegraph=0.85f;
+            gameMessage("%s: %s! Debolezza %s",b.name,BOSS_PATTERN_NAMES[b.pattern],HERO_DEFS[b.weakness].name);} }
     resolveActorSeparation(playerPos);
     for(auto&e:gGame.enemies){ if(!e.alive)continue;
         float dist=hypotf(playerPos.x-e.pos.x,playerPos.z-e.pos.z);
@@ -8559,27 +8723,199 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
 static void voxBox(Vector3 base,float x,float y,float z,float sx,float sy,float sz,Color c){
     DrawCube(Vector3{base.x+x,base.y+y,base.z+z},sx,sy,sz,c);
 }
-static void drawHero(Vector3 pos,float yaw,int hero,float walkPhase,bool attacking,bool ghost=false){
-    const HeroDef&h=HERO_DEFS[hero]; const GearSetDef&g=GEAR_SETS[gGame.equippedSet];
+static bool gearTypeHas(const GearSetDef&g,const char* word){ return strstr(g.type,word)!=nullptr; }
+static void drawHero(Vector3 pos,float yaw,int hero,float walkPhase,bool attacking,bool ghost=false,int gearOverride=-1){
+    const HeroDef&h=HERO_DEFS[hero];
+    int setIdx=gearOverride>=0?std::clamp(gearOverride,0,29):gGame.equippedSet;
+    const GearSetDef&g=GEAR_SETS[setIdx];
+    auto has=[&](int piece){ return ghost||gearOverride>=0||gGame.owned[setIdx][piece]; };
     float s=0.011f; float bob=fabsf(sinf(walkPhase))*0.006f; Vector3 b={pos.x,pos.y+bob,pos.z};
     float fx=sinf(yaw),fz=-cosf(yaw),rx=cosf(yaw),rz=sinf(yaw);
     auto P=[&](float side,float up,float fwd){return Vector3{b.x+rx*side*s+fx*fwd*s,b.y+up*s,b.z+rz*side*s+fz*fwd*s};};
-    Color main=ghost?Color{h.main.r,h.main.g,h.main.b,150}:h.main;
+    auto box=[&](float side,float up,float fwd,float sx,float sy,float sz,Color c){
+        DrawCube(P(side,up,fwd),std::max(sx,sz)*s,sy*s,std::max(sx,sz)*s,c); };
+    // box orientata approssimata: lato/profondita' ruotano col personaggio tramite centro P.
+    Color main=ghost?Color{h.main.r,h.main.g,h.main.b,170}:h.main;
+    Color cloth=Color{58,48,62,255};
     float leg=sinf(walkPhase)*0.7f;
-    DrawCube(P(-1.1f,1.4f,leg),2*s,3*s,2*s,Color{58,48,62,255}); DrawCube(P(1.1f,1.4f,-leg),2*s,3*s,2*s,Color{58,48,62,255});
-    DrawCube(P(0,4.4f,0),4.2*s,3.4*s,2.6*s,g.primary); DrawCube(P(0,4.5f,1.45f),3.2*s,2.4*s,.5*s,g.accent);
-    DrawCube(P(-2.8f,5.2f,0),1.7*s,1.5*s,2.2*s,g.secondary); DrawCube(P(2.8f,5.2f,0),1.7*s,1.5*s,2.2*s,g.secondary);
+    // Gambe + STIVALI (pezzo 5): forma/colore per set, gemma rarita' sul davanti
+    DrawCube(P(-1.1f,1.55f,leg),2*s,3.1*s,2*s,has(3)?g.secondary:cloth);
+    DrawCube(P(1.1f,1.55f,-leg),2*s,3.1*s,2*s,has(3)?g.secondary:cloth);
+    if(has(5)){ DrawCube(P(-1.1f,0.45f,leg+0.45f),2.3*s,0.9*s,3.0*s,g.primary);
+        DrawCube(P(1.1f,0.45f,-leg+0.45f),2.3*s,0.9*s,3.0*s,g.primary);
+        DrawCube(P(-1.1f,0.95f,leg+1.35f),1.2*s,0.45*s,0.5*s,g.accent);
+        DrawCube(P(1.1f,0.95f,-leg+1.35f),1.2*s,0.45*s,0.5*s,g.accent);
+        if(setIdx%3==0){DrawCube(P(-1.1f,1.35f,leg),2.45*s,0.55*s,2.45*s,g.accent);
+                        DrawCube(P(1.1f,1.35f,-leg),2.45*s,0.55*s,2.45*s,g.accent);} }
+    // CORAZZA (pezzo 3): piastra, emblema, cintura, mantello per set pari
+    if(has(3)){ DrawCube(P(0,4.4f,0),4.35*s,3.5*s,2.75*s,g.primary);
+        DrawCube(P(0,4.65f,1.48f),3.25*s,2.5*s,.55*s,g.accent);
+        DrawCube(P(0,4.65f,1.82f),1.15*s,1.15*s,.35*s,g.secondary);
+        DrawCube(P(0,2.85f,0),4.5*s,.75*s,2.9*s,g.secondary);
+        DrawCube(P(0,2.85f,1.55f),1.0*s,.8*s,.35*s,GOLD);
+        if(setIdx%2==0)DrawCube(P(0,4.0f,-1.75f),4.0*s,5.2*s,.55*s,g.secondary);
+        for(int i=-1;i<=1;i++)DrawCube(P(i*1.35f,5.75f,1.55f),.55*s,.55*s,.3*s,WHITE);
+    } else DrawCube(P(0,4.4f,0),4.2*s,3.4*s,2.6*s,main);
+    // SPALLACCI (pezzo 4): punte/corna/cristalli a rotazione per set
+    if(has(4)){ for(int side=-1;side<=1;side+=2){
+        DrawCube(P(side*2.85f,5.85f,0),2.15*s,1.55*s,2.55*s,g.secondary);
+        DrawCube(P(side*2.85f,6.75f,0),1.55*s,.55*s,1.9*s,g.accent);
+        int deco=setIdx%4;
+        if(deco==0)DrawCube(P(side*3.65f,7.35f,0),.6*s,1.65*s,.6*s,g.accent);
+        else if(deco==1)DrawCube(P(side*2.85f,7.45f,-.5f),.85*s,1.5*s,.85*s,g.accent);
+        else if(deco==2){DrawCube(P(side*2.35f,7.15f,.75f),.5*s,1.0*s,.5*s,WHITE);
+                         DrawCube(P(side*3.35f,7.15f,-.75f),.5*s,1.0*s,.5*s,g.accent);}
+        else DrawCube(P(side*2.85f,6.15f,1.38f),1.25*s,.9*s,.35*s,g.accent);
+    } }
     float arm=attacking?-2.4f:sinf(walkPhase)*0.5f;
-    DrawCube(P(-2.9f,3.7f,-arm*.4f),1.4*s,3*s,1.4*s,main); DrawCube(P(2.9f,3.7f,arm),1.4*s,3*s,1.4*s,main);
+    DrawCube(P(-2.9f,3.7f,-arm*.4f),1.4*s,3*s,1.4*s,has(3)?g.primary:main);
+    DrawCube(P(2.9f,3.7f,arm),1.4*s,3*s,1.4*s,has(3)?g.primary:main);
+    DrawCube(P(-2.9f,2.15f,-arm*.4f),1.55*s,.7*s,1.55*s,g.secondary);
+    DrawCube(P(2.9f,2.15f,arm),1.55*s,.7*s,1.55*s,g.secondary);
+    // Testa + ELMO (pezzo 2): 5 sagome uniche a rotazione sui 30 set
     DrawCube(P(0,7.2f,0),3.2*s,2.8*s,3*s,Color{232,184,144,255});
-    DrawCube(P(0,8.8f,0),3.7*s,1.2*s,3.5*s,g.primary); DrawCube(P(0,9.7f,-.4f),.8*s,1.5*s,2.8*s,g.accent);
-    DrawCube(P(-.8f,7.3f,1.55f),.45*s,.45*s,.2*s,Color{30,24,34,255}); DrawCube(P(.8f,7.3f,1.55f),.45*s,.45*s,.2*s,Color{30,24,34,255});
-    // Arma colorata dettagliata (reference) + scudo + talismano luminoso
-    float swing=attacking?2.2f:0.4f;
-    DrawCube(P(3.8f,4.8f,swing),.7*s,5.2*s,.7*s,g.accent); DrawCube(P(3.8f,7.6f,swing+.5f),1.1*s,1.4*s,.5*s,WHITE);
-    DrawCube(P(3.8f,2.4f,swing-.4f),1.6*s,.6*s,.6*s,g.secondary);
-    DrawCube(P(-3.9f,4.3f,.8f),.7*s,4.2*s,3.2*s,g.secondary); DrawCube(P(-4.35f,4.5f,.8f),.35*s,2.4*s,1.7*s,g.accent);
-    DrawCube(P(0,5.4f,1.85f),.9*s,.9*s,.35*s,h.accent);
+    DrawCube(P(-.8f,7.3f,1.55f),.45*s,.45*s,.2*s,Color{30,24,34,255});
+    DrawCube(P(.8f,7.3f,1.55f),.45*s,.45*s,.2*s,Color{30,24,34,255});
+    if(has(2)){ int style=setIdx%5;
+        DrawCube(P(0,8.75f,0),3.75*s,1.15*s,3.55*s,g.primary);
+        DrawCube(P(0,7.65f,1.62f),3.3*s,.55*s,.35*s,g.accent);
+        if(style==0){DrawCube(P(0,9.85f,-.35f),.8*s,1.65*s,3.0*s,g.accent);} // cresta
+        else if(style==1){for(int side=-1;side<=1;side+=2)DrawCube(P(side*2.05f,9.15f,0),.65*s,2.0*s,.65*s,g.accent);} // corna
+        else if(style==2){DrawCube(P(0,9.75f,-.7f),2.5*s,1.55*s,2.5*s,g.secondary);
+                          DrawCube(P(0,10.75f,-.7f),1.25*s,.8*s,1.25*s,g.accent);} // cappuccio/cappello
+        else if(style==3){for(int i=-1;i<=1;i++)DrawCube(P(i*1.25f,9.75f,0),.65*s,1.45*s,.65*s,i==0?WHITE:g.accent);} // corona
+        else {DrawCube(P(0,9.55f,-.45f),1.0*s,2.0*s,1.0*s,g.accent);
+              DrawCube(P(0,10.75f,-.45f),1.35*s,.7*s,1.35*s,WHITE);} // cristallo
+        DrawCube(P(0,8.25f,1.72f),.8*s,.8*s,.3*s,g.accent);
+    } else DrawCube(P(0,8.85f,-.25f),3.45*s,.8*s,3.25*s,h.main);
+    // ARMA (pezzo 0): sagoma dal tipo del set (reference Minecraft Dungeons)
+    if(has(0)){ float swing=attacking?2.35f:0.55f; float hx=3.85f,hy=4.15f;
+        if(gearTypeHas(g,"Arco")){ for(int i=0;i<6;i++){float yy=2.2f+i*1.05f,zz=swing-fabsf(i-2.5f)*.48f;
+                DrawCube(P(hx,yy,zz),.48*s,1.1*s,.48*s,g.secondary);}
+            DrawCube(P(hx,4.8f,swing-1.15f),.18*s,5.2*s,.18*s,WHITE);
+            DrawCube(P(hx,4.8f,swing+.65f),.35*s,.35*s,2.4*s,g.accent);
+        }else if(gearTypeHas(g,"Bastone")||gearTypeHas(g,"Artefatto")||gearTypeHas(g,"Liuto")){
+            DrawCube(P(hx,4.9f,swing),.62*s,6.2*s,.62*s,g.secondary);
+            DrawCube(P(hx,8.35f,swing),1.45*s,1.45*s,1.45*s,g.accent);
+            DrawCube(P(hx,8.35f,swing+.8f),.75*s,.75*s,.4*s,WHITE);
+            DrawCube(P(hx,2.15f,swing),1.25*s,.55*s,.55*s,g.primary);
+        }else if(gearTypeHas(g,"Martello")||gearTypeHas(g,"Piccone")||gearTypeHas(g,"Mazza")){
+            DrawCube(P(hx,4.7f,swing),.7*s,5.8*s,.7*s,g.secondary);
+            DrawCube(P(hx,7.85f,swing),3.25*s,1.95*s,1.95*s,g.primary);
+            DrawCube(P(hx,7.85f,swing+1.05f),2.0*s,.85*s,.35*s,g.accent);
+        }else if(gearTypeHas(g,"Pugnali")||gearTypeHas(g,"Sciabole")||gearTypeHas(g,"Asce")){
+            for(int side=-1;side<=1;side+=2){float ax=side*3.8f,az=side<0?-arm*.4f:swing;
+                DrawCube(P(ax,3.35f,az+.55f),.5*s,3.4*s,.5*s,g.accent);
+                DrawCube(P(ax,5.35f,az+.75f),.85*s,1.0*s,.4*s,WHITE);
+                DrawCube(P(ax,1.85f,az+.35f),1.25*s,.5*s,.5*s,g.secondary);}
+        }else if(gearTypeHas(g,"Falce")||gearTypeHas(g,"Lancia")||gearTypeHas(g,"Tridente")||gearTypeHas(g,"Clessidra")){
+            DrawCube(P(hx,5.1f,swing),.58*s,7.0*s,.58*s,g.secondary);
+            DrawCube(P(hx,8.95f,swing+.35f),.75*s,1.7*s,.75*s,g.accent);
+            DrawCube(P(hx-1.05f,8.45f,swing+.2f),.45*s,1.25*s,.45*s,WHITE);
+            DrawCube(P(hx+1.05f,8.45f,swing+.2f),.45*s,1.25*s,.45*s,WHITE);
+            if(gearTypeHas(g,"Falce"))DrawCube(P(hx+1.55f,9.15f,swing),2.6*s,.6*s,.5*s,g.accent);
+        }else{ // spada / spadone / lame
+            DrawCube(P(hx,5.25f,swing),.72*s,5.6*s,.72*s,g.accent);
+            DrawCube(P(hx,8.35f,swing+.35f),1.15*s,1.35*s,.55*s,WHITE);
+            DrawCube(P(hx,2.55f,swing-.25f),1.85*s,.62*s,.62*s,g.secondary);
+            DrawCube(P(hx,1.85f,swing-.45f),.85*s,.85*s,.85*s,g.primary);
+            for(int i=0;i<3;i++)DrawCube(P(hx,4.15f+i*1.25f,swing+.42f),.38*s,.55*s,.25*s,WHITE);
+        }
+    }
+    // SCUDO/offhand (pezzo 1): torre, tondo, libro/artefatto a rotazione
+    if(has(1)){ int style=setIdx%3;
+        if(style==0){DrawCube(P(-4.05f,4.35f,.85f),.75*s,4.6*s,3.45*s,g.secondary);
+            DrawCube(P(-4.52f,4.55f,.85f),.38*s,3.0*s,2.0*s,g.accent);
+            DrawCube(P(-4.72f,4.55f,.85f),.3*s,1.15*s,1.15*s,WHITE);}
+        else if(style==1){DrawCube(P(-4.0f,4.45f,.85f),.7*s,3.7*s,3.7*s,g.primary);
+            DrawCube(P(-4.45f,4.45f,.85f),.4*s,2.35*s,2.35*s,g.accent);
+            DrawCube(P(-4.7f,4.45f,.85f),.35*s,1.0*s,1.0*s,g.secondary);}
+        else{DrawCube(P(-3.95f,4.15f,.9f),1.15*s,2.5*s,2.0*s,g.secondary);
+            DrawCube(P(-4.6f,4.35f,.9f),.35*s,1.7*s,1.35*s,WHITE);
+            DrawCube(P(-4.82f,4.35f,.9f),.25*s,.8*s,.8*s,g.accent);}
+    }
+    // TALISMANO (pezzo 6): gemma sul petto + orbita luminosa
+    if(has(6)){ DrawCube(P(0,5.55f,1.98f),1.0*s,1.0*s,.38*s,h.accent);
+        DrawCube(P(0,5.55f,2.22f),.55*s,.55*s,.25*s,WHITE);
+        float a=gGame.time*2.4f+hero;
+        DrawCube(P(sinf(a)*3.15f,6.35f+sinf(a*2)*.45f,cosf(a)*2.35f),.62*s,.62*s,.62*s,g.accent);
+    }
+
+    // --- MICRO-DETTAGLIO 1/16-1/32 reference finale Leonardo ---
+    // Capelli/ciuffi, viso, mantello segmentato, trim armature, rivetti, cuciture.
+    {
+        Color hair = hero==0?Color{28,30,48,255}:hero==1?Color{74,46,30,255}:hero==2?Color{226,214,190,255}:Color{92,52,150,255};
+        Color cape = hero==0?Color{196,42,54,255}:hero==1?Color{58,112,58,255}:hero==2?Color{206,58,54,255}:Color{92,48,150,255};
+        Color trim = hero==2?GOLD:h.accent;
+        if(ghost){ int v=((gearOverride%11)+11)%11;
+            hair = v==1?Color{112,66,36,255}:v==2||v==4?Color{226,220,205,255}:v==5?Color{150,92,54,255}:Color{62,42,30,255};
+            cape = v==0?Color{74,116,170,255}:v==1?Color{82,110,190,255}:v==6?Color{245,245,240,255}:v==7?Color{96,62,150,255}:v==8?Color{90,140,200,255}:Color{128,92,62,255};
+            trim = v==7?GOLD:Color{245,225,180,255};
+        }
+        auto micro=[&](float side,float up,float fwd,float sx,float sy,float sz,Color c){
+            DrawCube(P(side,up,fwd),sx*s,sy*s,sz*s,c); };
+        // Mantello a strisce fluide dietro (non un blocco unico)
+        for(int i=-2;i<=2;i++){
+            float sway=sinf(walkPhase*0.7f+i)*0.22f;
+            micro(i*0.82f,4.15f,-1.92f+sway*0.25f,0.72f,4.9f-fabsf(i)*0.45f,0.22f,i%2?cape:Color{(unsigned char)(cape.r*0.72f),(unsigned char)(cape.g*0.72f),(unsigned char)(cape.b*0.72f),255});
+            micro(i*0.82f,1.82f-fabsf(i)*0.2f,-2.02f+sway*0.35f,0.58f,0.5f,0.2f,trim);
+        }
+        // Capelli: frangia a ciocche 1/32, lati, nuca; cappuccio Nyx/NPC viola
+        bool hood = (!ghost&&hero==3) || (ghost&&(((gearOverride%11)+11)%11)==10);
+        if(hood){
+            for(int i=-3;i<=3;i++) micro(i*0.52f,8.95f-fabsf(i)*0.12f,1.05f,0.5f,1.15f,0.55f,cape);
+            for(int side=-1;side<=1;side+=2) for(int i=0;i<4;i++)
+                micro(side*1.72f,8.35f-i*0.62f,0.72f-i*0.18f,0.42f,0.68f,0.62f,i%2?cape:hair);
+            micro(0,9.72f,-0.35f,2.5f,0.75f,2.4f,cape);
+            micro(0,10.25f,-0.75f,1.35f,0.55f,1.45f,trim);
+        } else {
+            for(int i=-3;i<=3;i++){
+                float len=0.85f+((i+4)%3)*0.28f;
+                micro(i*0.48f,8.72f-len*0.28f,1.48f,0.46f,len,0.34f,i%2?hair:Color{(unsigned char)std::min(255,hair.r+34),(unsigned char)std::min(255,hair.g+26),(unsigned char)std::min(255,hair.b+22),255});
+            }
+            for(int side=-1;side<=1;side+=2) for(int i=0;i<3;i++)
+                micro(side*1.68f,8.15f-i*0.58f,0.95f-i*0.35f,0.38f,0.72f,0.55f,hair);
+            micro(0,9.18f,-0.25f,3.35f,0.62f,3.15f,hair);
+            if(hero==1&&!ghost) for(int i=0;i<5;i++) micro(1.55f,7.65f-i*0.62f,-0.95f-i*0.12f,0.55f,0.68f,0.55f,i%2?hair:trim); // treccia Sylva
+        }
+        // Viso micro: occhi con riflesso, sopracciglia, naso, bocca, guance
+        for(int side=-1;side<=1;side+=2){
+            micro(side*0.8f,7.42f,1.66f,0.52f,0.16f,0.12f,hair);
+            micro(side*0.68f,7.38f,1.72f,0.16f,0.16f,0.08f,WHITE);
+            micro(side*1.18f,6.82f,1.58f,0.42f,0.24f,0.12f,Color{244,150,140,255});
+        }
+        micro(0,7.02f,1.66f,0.24f,0.42f,0.16f,Color{214,150,112,255});
+        micro(0,6.58f,1.62f,0.58f,0.14f,0.12f,Color{150,76,72,255});
+        // Armatura/abito: bordi, rivetti 1/32, cuciture, tassets, cintura fibbie
+        for(int i=-3;i<=3;i++){
+            micro(i*0.58f,6.02f,1.58f,0.34f,0.3f,0.18f,trim);
+            micro(i*0.58f,3.28f,1.58f,0.3f,0.42f,0.18f,i%2?trim:GOLD);
+        }
+        for(int side=-1;side<=1;side+=2){
+            for(int i=0;i<3;i++) micro(side*(1.25f+i*0.55f),2.62f-i*0.18f,1.42f,0.48f,0.95f,0.24f,i%2?g.secondary:g.primary);
+            for(int i=0;i<4;i++) micro(side*2.92f,4.85f-i*0.62f,0.78f,0.62f,0.34f,0.3f,i%2?trim:g.secondary); // bracciali
+            for(int i=0;i<3;i++) micro(side*1.1f,1.15f+i*0.72f,(side<0?leg:-leg)+1.02f,1.15f,0.26f,0.22f,trim); // ginocchiere/stivali
+        }
+        micro(0,5.15f,1.86f,0.42f,0.72f,0.16f,WHITE);
+        micro(0,4.62f,1.88f,0.72f,0.34f,0.16f,trim);
+        if(ghost){ int v=((gearOverride%11)+11)%11;
+            // NPC/villager reference: cappello paglia, grembiule, barba, chef, mago, mercante
+            if(v==0){ micro(0,9.05f,0,4.5f,0.32f,4.5f,Color{232,190,92,255}); micro(0,9.55f,0,2.4f,0.8f,2.4f,Color{214,164,70,255});
+                micro(3.65f,4.8f,0.7f,0.28f,5.6f,0.28f,Color{130,92,56,255});
+                for(int i=-1;i<=1;i++) micro(3.65f+i*0.42f,8.05f,0.7f,0.2f,1.25f,0.2f,Color{190,196,205,255}); }
+            else if(v==1){ for(int i=0;i<6;i++) micro(-1.45f,7.8f-i*0.58f,-0.9f,0.62f,0.66f,0.62f,hair);
+                micro(0,3.65f,1.62f,2.5f,2.7f,0.24f,WHITE); }
+            else if(v==2||v==4||v==5){ for(int i=-2;i<=2;i++) micro(i*0.48f,6.25f-fabsf(i)*0.22f,1.48f,0.46f,1.55f-fabsf(i)*0.28f,0.42f,hair); }
+            else if(v==6){ micro(0,9.35f,0,2.9f,1.15f,2.9f,WHITE); micro(0,10.15f,0,2.25f,0.75f,2.25f,WHITE);
+                micro(0,4.35f,1.66f,2.7f,3.1f,0.24f,WHITE); }
+            else if(v==7){ micro(0,9.35f,-0.2f,4.4f,0.38f,4.4f,cape); micro(0,10.35f,-0.55f,2.2f,1.7f,2.2f,cape);
+                micro(3.7f,5.0f,0.7f,0.3f,6.0f,0.3f,Color{130,92,56,255}); micro(3.7f,8.45f,0.7f,0.85f,0.85f,0.85f,GOLD); }
+            else if(v==8){ micro(0,9.25f,0,3.5f,0.75f,3.5f,cape); micro(0,9.9f,0,2.3f,0.65f,2.3f,trim); }
+            else if(v==9){ micro(0,4.1f,1.7f,2.9f,3.4f,0.26f,Color{150,104,66,255});
+                for(int i=-1;i<=1;i++) micro(i*0.85f,4.5f,1.92f,0.55f,0.55f,0.16f,i==0?GOLD:trim); }
+        }
+    }
+    (void)box;
 }
 static void drawEnemy(const Enemy&e,float time){
     // Solo scheletri: classe = arma/ruolo, variante = dungeon corrente.
@@ -8692,52 +9028,505 @@ static void drawEnemy(const Enemy&e,float time){
         voxBox(b,0,9.05f*s,0,3.15f*s,0.55f*s,3.0f*s,GOLD);
         voxBox(b,0,9.15f*s,1.58f*s,0.75f*s,0.75f*s,0.3f*s,glow);
     }
+
+    // Micro-dettaglio scheletro 1/16-1/32: vertebre, dita, crepe, denti, strappi
+    for(int i=0;i<5;i++) voxBox(b,0,(3.25f+i*0.52f)*s,-0.95f*s,0.62f*s,0.34f*s,0.42f*s,i%2?WHITE:bone);
+    for(int side=-1;side<=1;side+=2){
+        for(int i=0;i<4;i++) voxBox(b,side*2.75f*s,(2.45f-i*0.28f)*s,(0.55f+i*0.12f)*s,0.24f*s,0.42f*s,0.24f*s,bone); // dita
+        for(int i=0;i<3;i++) voxBox(b,side*(0.72f+i*0.42f)*s,0.18f*s,(1.35f+(side<0?swing:-swing))*s,0.26f*s,0.28f*s,0.72f*s,bone); // piedi
+        voxBox(b,side*1.18f*s,8.28f*s,1.48f*s,0.55f*s,0.18f*s,0.18f*s,dark); // crepe cranio
+        voxBox(b,side*0.42f*s,6.05f*s,1.72f*s,0.2f*s,0.48f*s,0.14f*s,WHITE);
+    }
+    for(int i=-2;i<=2;i++) voxBox(b,i*0.5f*s,5.72f*s,1.42f*s,0.28f*s,0.42f*s,0.18f*s,i%2?bone:WHITE);
+    if(cls==2||gGame.currentKind==3) for(int i=-2;i<=2;i++)
+        voxBox(b,i*0.78f*s,(3.55f-fabsf(i)*0.35f)*s,-1.62f*s,0.62f*s,3.6f*s-fabsf(i)*0.55f*s,0.2f*s,i%2?dark:accent); // mantello strappato
+    for(int i=0;i<4;i++) voxBox(b,(-1.35f+i*0.9f)*s,5.95f*s,1.08f*s,0.3f*s,0.3f*s,0.18f*s,accent); // rivetti
     float f=std::clamp(e.hp/e.maxHp,0.0f,1.0f);
     voxBox(b,0,10.35f*s,0,4.4f*s,.35f*s,.2f*s,Color{30,20,28,220});
     voxBox(b,-(1-f)*2.2f*s,10.40f*s,.12f*s,4.4f*s*f,.3f*s,.22f*s,Color{235,70,60,255});
 }
 static void drawBoss(float time){
-    if(!gGame.boss.active||!gGame.boss.alive)return; BossState&b=gGame.boss; float s=0.034f; Vector3 p=b.pos; p.y+=sinf(time*1.6f)*0.012f;
-    if(b.telegraph>0) DrawCircle3D(Vector3{p.x,CUBE_SIZE*1.2f,p.z},0.42f,Vector3{1,0,0},90,Color{255,60,50,255});
-    Color main=b.type==0?Color{238,230,220,255}:b.type==1?Color{128,134,148,255}:Color{96,200,235,255};
-    Color acc=b.type==0?Color{190,52,62,255}:b.type==1?Color{255,190,80,255}:Color{170,110,255,255};
-    voxBox(p,-1.4f*s,2*s,0,2.2f*s,4.5f*s,2.4f*s,main);voxBox(p,1.4f*s,2*s,0,2.2f*s,4.5f*s,2.4f*s,main);
-    voxBox(p,0,6.2f*s,0,6.5f*s,5.5f*s,4*s,main);voxBox(p,0,6.4f*s,2.15f*s,3.5f*s,3.5f*s,.6f*s,acc);
-    voxBox(p,-4.4f*s,6.5f*s,0,2.2f*s,6*s,2.2f*s,main);voxBox(p,4.4f*s,6.5f*s,0,2.2f*s,6*s,2.2f*s,main);
-    voxBox(p,0,10.3f*s,0,4.4f*s,4*s,4.2f*s,b.type==0?Color{238,196,164,255}:main);
-    voxBox(p,-1.1f*s,10.5f*s,2.2f*s,.7f*s,.7f*s,.3f*s,Color{255,50,50,255});voxBox(p,1.1f*s,10.5f*s,2.2f*s,.7f*s,.7f*s,.3f*s,Color{255,50,50,255});
-    if(b.type==0){ for(int side=-1;side<=1;side+=2)for(int i=0;i<6;i++)voxBox(p,side*(4.5f+i*1.55f)*s,(10.5f-i*.75f)*s,-1.5f*s,3.2f*s,(6-i)*.75f*s,.55f*s,i%2?Color{250,210,205,255}:WHITE);
-        DrawCircle3D(Vector3{p.x,p.y+13.2f*s,p.z},2.2f*s,Vector3{1,0,0},90,GOLD);
-        voxBox(p,5.8f*s,7*s,1*s,.9f*s,10*s,.9f*s,acc);voxBox(p,5.8f*s,12.5f*s,1*s,1.6f*s,2*s,.6f*s,WHITE); }
-    else if(b.type==1){ voxBox(p,-4.8f*s,9.6f*s,0,3.4f*s,1.8f*s,3.4f*s,Color{92,98,116,255});voxBox(p,4.8f*s,9.6f*s,0,3.4f*s,1.8f*s,3.4f*s,Color{92,98,116,255});voxBox(p,-4.8f*s,10.7f*s,0,1.2f*s,.7f*s,1.2f*s,acc);voxBox(p,4.8f*s,10.7f*s,0,1.2f*s,.7f*s,1.2f*s,acc);voxBox(p,0,12.6f*s,0,.7f*s,2.2f*s,.7f*s,acc);
-        voxBox(p,-6.2f*s,6*s,1.5f*s,.8f*s,8*s,5.5f*s,Color{92,98,116,255});voxBox(p,-6.7f*s,6.4f*s,1.5f*s,.4f*s,4*s,3*s,acc);
-        voxBox(p,6.2f*s,8*s,0,1*s,9*s,1*s,Color{92,64,40,255});voxBox(p,6.2f*s,12.8f*s,0,4.5f*s,3*s,3*s,main); }
-    else { for(int side=-1;side<=1;side+=2)for(int i=0;i<5;i++)voxBox(p,side*(4.5f+i*1.7f)*s,(10-i*.8f)*s,-1.8f*s,3.6f*s,(5-i)*.8f*s,.5f*s,i%2?acc:main);
-        voxBox(p,0,13*s,-.5f*s,1.2f*s,3.5f*s,1.2f*s,acc);voxBox(p,-2.4f*s,12.2f*s,0,.8f*s,2.6f*s,.8f*s,WHITE);voxBox(p,2.4f*s,12.2f*s,0,.8f*s,2.6f*s,.8f*s,WHITE);
-        for(int i=1;i<6;i++)voxBox(p,0,(5-i*.55f)*s,-(2.5f+i*1.5f)*s,(3.5f-i*.35f)*s,1.4f*s,1.8f*s,main); }
-    if(b.phase==2) voxBox(p,0,14.2f*s,0,1.6f*s,1.6f*s,1.6f*s,Color{255,60,50,255});
+    if(!gGame.boss.active||!gGame.boss.alive)return; BossState&b=gGame.boss;
+    const BossDef&bd=BOSS_DEFS[b.defIdx];
+    float s=0.034f*b.scale; Vector3 p=b.pos; p.y+=sinf(time*1.6f)*0.014f;
+    if(b.telegraph>0){ float r=(b.pattern==0?0.46f:0.72f)*b.scale;
+        DrawCircle3D(Vector3{p.x,CUBE_SIZE*1.2f,p.z},r,Vector3{1,0,0},90,Color{255,60,50,255});
+        DrawCircle3D(Vector3{p.x,CUBE_SIZE*1.25f,p.z},r*(0.55f+0.35f*sinf(time*14)),Vector3{1,0,0},90,bd.glow); }
+    Color main=bd.main, acc=bd.accent, glow=bd.glow;
+    Color dark=Color{(unsigned char)(main.r*0.45f),(unsigned char)(main.g*0.45f),(unsigned char)(main.b*0.55f),255};
+    float flap=sinf(time*(b.phase==2?4.2f:2.2f))*0.55f;
+    auto wing=[&](int side,float baseY,float len,float drop,Color c1,Color c2){
+        for(int i=0;i<7;i++){ float xx=side*(4.2f+i*len/7.0f);
+            float yy=baseY-i*drop+flap*(1.0f+i*0.16f);
+            voxBox(p,xx*s,yy*s,-1.65f*s,3.4f*s,(7.2f-i*0.82f)*s,.58f*s,i%2?c2:c1);
+            voxBox(p,xx*s,(yy-3.2f+i*0.32f)*s,-1.35f*s,2.4f*s,1.15f*s,.5f*s,acc); } };
+    auto eyeRing=[&](float cx,float cy,float cz,float radius,float tilt,Color ring){
+        int n=22;
+        for(int i=0;i<n;i++){float a=i*6.28318f/n+time*0.35f;
+            float x=cx+cosf(a)*radius, y=cy+sinf(a)*radius*cosf(tilt), z=cz+sinf(a)*radius*sinf(tilt);
+            voxBox(p,x*s,y*s,z*s,1.05f*s,1.05f*s,1.05f*s,ring);
+            if(i%3==0){voxBox(p,x*s,y*s,(z+0.75f)*s,.62f*s,.62f*s,.35f*s,WHITE);
+                       voxBox(p,x*s,y*s,(z+1.05f)*s,.34f*s,.34f*s,.25f*s,Color{255,50,50,255});}} };
+    auto halo=[&](float y,float radius,bool broken){
+        int n=18; for(int i=0;i<n;i++){ if(broken&&i>12&&i<16)continue;
+            float a=i*6.28318f/n+time*0.5f;
+            voxBox(p,cosf(a)*radius*s,(y+sinf(a)*0.35f)*s,sinf(a)*radius*s,.85f*s,.55f*s,.85f*s,GOLD);} };
+    // Corpo base imponente (scala ~4x player, tier alti ancora piu' grandi)
+    if(b.type==5){ // ancestrale Evangelion: gambe/braccia lunghissime, torso snello
+        voxBox(p,-1.55f*s,2.7f*s,0,1.65f*s,5.8f*s,1.9f*s,main);voxBox(p,1.55f*s,2.7f*s,0,1.65f*s,5.8f*s,1.9f*s,main);
+        voxBox(p,-1.55f*s,0.35f*s,0.8f*s,2.2f*s,.8f*s,3.4f*s,dark);voxBox(p,1.55f*s,0.35f*s,0.8f*s,2.2f*s,.8f*s,3.4f*s,dark);
+        voxBox(p,0,7.15f*s,0,5.2f*s,4.6f*s,3.4f*s,main);
+        voxBox(p,-3.9f*s,6.2f*s,0,1.55f*s,7.6f*s,1.55f*s,main);voxBox(p,3.9f*s,6.2f*s,0,1.55f*s,7.6f*s,1.55f*s,main);
+        voxBox(p,-3.9f*s,2.15f*s,.5f*s,2.0f*s,2.4f*s,2.0f*s,dark);voxBox(p,3.9f*s,2.15f*s,.5f*s,2.0f*s,2.4f*s,2.0f*s,dark);
+        for(int i=-1;i<=1;i++){voxBox(p,-3.9f*s+i*.65f*s,0.75f*s,.9f*s,.42f*s,1.5f*s,.42f*s,WHITE);
+                               voxBox(p,3.9f*s+i*.65f*s,0.75f*s,.9f*s,.42f*s,1.5f*s,.42f*s,WHITE);}
+        // Nucleo rosso pulsante + costole
+        float pulse=1.25f+sinf(time*5)*0.18f+(b.phase==2?0.35f:0);
+        voxBox(p,0,7.35f*s,1.9f*s,pulse*s,pulse*s,.65f*s,Color{255,45,45,255});
+        voxBox(p,0,7.35f*s,2.3f*s,.65f*s,.65f*s,.4f*s,WHITE);
+        for(int i=0;i<3;i++){voxBox(p,-2.15f*s,(6.25f+i*1.05f)*s,1.72f*s,1.7f*s,.5f*s,.45f*s,WHITE);
+                             voxBox(p,2.15f*s,(6.25f+i*1.05f)*s,1.72f*s,1.7f*s,.5f*s,.45f*s,WHITE);}
+        // Maschera allungata ancestrale
+        voxBox(p,0,11.15f*s,0,3.35f*s,4.9f*s,3.5f*s,Color{244,238,228,255});
+        voxBox(p,0,9.55f*s,1.72f*s,2.15f*s,1.5f*s,.5f*s,dark);
+        for(int i=-2;i<=2;i++)voxBox(p,i*.62f*s,9.55f*s,2.02f*s,.34f*s,1.05f*s,.28f*s,WHITE);
+        voxBox(p,-1.0f*s,11.85f*s,1.82f*s,.72f*s,.72f*s,.35f*s,Color{255,45,45,255});
+        voxBox(p,1.0f*s,11.85f*s,1.82f*s,.72f*s,.72f*s,.35f*s,Color{255,45,45,255});
+        voxBox(p,0,13.15f*s,1.55f*s,.55f*s,1.15f*s,.4f*s,acc);
+        wing(-1,10.8f,10.5f,0.72f,glow,WHITE); wing(1,10.8f,10.5f,0.72f,glow,WHITE);
+        eyeRing(0,15.2f,-1.2f,4.6f,0.45f,GOLD);
+    } else if(b.type==3){ // Ofanim: ruote concentriche piene di occhi, nucleo centrale
+        eyeRing(0,7.6f,-0.6f,6.4f,0.18f,acc);
+        eyeRing(0,7.6f,0.4f,4.7f,1.05f,GOLD);
+        eyeRing(0,7.6f,-1.4f,3.1f,-0.75f,main);
+        voxBox(p,0,7.6f*s,0.9f*s,3.6f*s,3.6f*s,2.6f*s,main);
+        voxBox(p,0,7.6f*s,2.35f*s,1.7f*s,1.7f*s,.6f*s,WHITE);
+        voxBox(p,0,7.6f*s,2.75f*s,.85f*s,.85f*s,.45f*s,Color{255,45,45,255});
+        wing(-1,11.6f,8.5f,0.85f,main,glow); wing(1,11.6f,8.5f,0.85f,main,glow);
+        for(int side=-1;side<=1;side+=2){voxBox(p,side*2.3f*s,2.5f*s,0,1.5f*s,5.2f*s,1.5f*s,dark);
+            voxBox(p,side*2.3f*s,0.35f*s,.7f*s,2.2f*s,.8f*s,3.0f*s,acc);}
+        halo(14.6f,3.4f,false);
+    } else if(b.type==4){ // Serafino: sei ali, volto coperto, aureola
+        voxBox(p,-1.4f*s,2*s,0,2.2f*s,4.5f*s,2.4f*s,main);voxBox(p,1.4f*s,2*s,0,2.2f*s,4.5f*s,2.4f*s,main);
+        voxBox(p,0,6.2f*s,0,6.2f*s,5.6f*s,3.9f*s,main);voxBox(p,0,6.4f*s,2.1f*s,3.4f*s,3.4f*s,.6f*s,acc);
+        voxBox(p,0,6.4f*s,2.55f*s,1.35f*s,1.35f*s,.5f*s,glow);
+        voxBox(p,-4.3f*s,6.4f*s,0,2.0f*s,5.8f*s,2.0f*s,main);voxBox(p,4.3f*s,6.4f*s,0,2.0f*s,5.8f*s,2.0f*s,main);
+        voxBox(p,0,10.25f*s,0,4.1f*s,3.9f*s,3.9f*s,Color{244,238,228,255});
+        wing(-1,12.4f,10.0f,0.62f,WHITE,glow); wing(1,12.4f,10.0f,0.62f,WHITE,glow);
+        wing(-1,9.4f,8.6f,0.95f,glow,main);   wing(1,9.4f,8.6f,0.95f,glow,main);
+        // ali basse che coprono i piedi
+        for(int side=-1;side<=1;side+=2)for(int i=0;i<4;i++)
+            voxBox(p,side*(2.8f+i*1.35f)*s,(3.4f-i*.55f+flap*.3f)*s,1.15f*s,2.5f*s,3.4f*s,.55f*s,i%2?glow:WHITE);
+        halo(13.4f,3.0f,false);
+        voxBox(p,5.9f*s,7.2f*s,1*s,.85f*s,10.5f*s,.85f*s,acc);
+        voxBox(p,5.9f*s,12.9f*s,1*s,1.55f*s,2.1f*s,.6f*s,WHITE);
+    } else { // angelo caduto / guardiano / drago, palette dal BossDef
+        voxBox(p,-1.4f*s,2*s,0,2.2f*s,4.5f*s,2.4f*s,main);voxBox(p,1.4f*s,2*s,0,2.2f*s,4.5f*s,2.4f*s,main);
+        voxBox(p,0,6.2f*s,0,6.5f*s,5.5f*s,4*s,main);voxBox(p,0,6.4f*s,2.15f*s,3.5f*s,3.5f*s,.6f*s,acc);
+        voxBox(p,0,6.4f*s,2.6f*s,1.4f*s,1.4f*s,.5f*s,glow);
+        voxBox(p,-4.4f*s,6.5f*s,0,2.2f*s,6*s,2.2f*s,main);voxBox(p,4.4f*s,6.5f*s,0,2.2f*s,6*s,2.2f*s,main);
+        voxBox(p,0,10.3f*s,0,4.4f*s,4*s,4.2f*s,b.type==0?Color{238,196,164,255}:main);
+        voxBox(p,-1.1f*s,10.5f*s,2.2f*s,.7f*s,.7f*s,.3f*s,Color{255,50,50,255});
+        voxBox(p,1.1f*s,10.5f*s,2.2f*s,.7f*s,.7f*s,.3f*s,Color{255,50,50,255});
+        if(b.type==0){ wing(-1,11.2f,10.5f,0.78f,WHITE,Color{250,205,200,255});
+            wing(1,11.2f,10.5f,0.78f,WHITE,Color{250,205,200,255});
+            halo(13.3f,2.7f,true);
+            voxBox(p,5.8f*s,7*s,1*s,.9f*s,10.5f*s,.9f*s,acc);voxBox(p,5.8f*s,12.7f*s,1*s,1.6f*s,2.1f*s,.6f*s,WHITE);
+            for(int side=-1;side<=1;side+=2)for(int i=0;i<3;i++)
+                voxBox(p,side*4.4f*s,(4.1f-i*.8f)*s,1.25f*s,1.5f*s,.45f*s,.45f*s,dark); // catene
+        }else if(b.type==1){ voxBox(p,-4.8f*s,9.6f*s,0,3.6f*s,1.9f*s,3.6f*s,dark);voxBox(p,4.8f*s,9.6f*s,0,3.6f*s,1.9f*s,3.6f*s,dark);
+            for(int side=-1;side<=1;side+=2){voxBox(p,side*4.8f*s,10.9f*s,0,1.25f*s,.8f*s,1.25f*s,acc);
+                voxBox(p,side*6.15f*s,11.4f*s,0,.65f*s,1.8f*s,.65f*s,GOLD);
+                voxBox(p,side*2.25f*s,12.55f*s,0,.7f*s,2.1f*s,.7f*s,acc);}
+            voxBox(p,-6.3f*s,6*s,1.5f*s,.85f*s,8.4f*s,5.8f*s,dark);voxBox(p,-6.85f*s,6.4f*s,1.5f*s,.42f*s,4.2f*s,3.1f*s,acc);
+            voxBox(p,-7.12f*s,6.4f*s,1.5f*s,.3f*s,1.6f*s,1.6f*s,glow);
+            voxBox(p,6.3f*s,8*s,0,1.05f*s,9.4f*s,1.05f*s,Color{92,64,40,255});
+            voxBox(p,6.3f*s,13.1f*s,0,4.8f*s,3.1f*s,3.1f*s,main);voxBox(p,6.3f*s,13.1f*s,1.65f*s,2.7f*s,1.1f*s,.35f*s,glow);
+        }else{ wing(-1,10.8f,10.0f,0.85f,main,acc); wing(1,10.8f,10.0f,0.85f,main,acc);
+            voxBox(p,0,13.1f*s,-.5f*s,1.25f*s,3.6f*s,1.25f*s,acc);
+            voxBox(p,-2.45f*s,12.3f*s,0,.85f*s,2.7f*s,.85f*s,WHITE);voxBox(p,2.45f*s,12.3f*s,0,.85f*s,2.7f*s,.85f*s,WHITE);
+            voxBox(p,0,9.15f*s,2.25f*s,2.7f*s,.75f*s,.5f*s,WHITE);
+            for(int i=-1;i<=1;i++)voxBox(p,i*1.0f*s,8.55f*s,2.25f*s,.5f*s,.85f*s,.4f*s,WHITE);
+            for(int i=1;i<7;i++)voxBox(p,sinf(time*2+i)*0.35f*s,(5.2f-i*.55f)*s,-(2.6f+i*1.55f)*s,(3.6f-i*.36f)*s,1.45f*s,1.9f*s,i==6?glow:main); }
+    }
+
+    // Micro-dettaglio boss 1/16-1/32: piume, filigrana, gemme, frammenti, robe
+    for(int side=-1;side<=1;side+=2){
+        for(int row=0;row<3;row++) for(int i=0;i<7;i++){
+            float xx=side*(5.0f+i*1.55f), yy=11.9f-row*2.15f-i*0.62f+flap*(0.5f+i*0.14f);
+            voxBox(p,xx*s,yy*s,-1.05f*s,1.15f*s,0.42f*s,0.34f*s,(i+row)%4==0?Color{255,226,160,255}:((i+row)%2?WHITE:Color{238,220,245,255}));
+            voxBox(p,(xx+side*0.55f)*s,(yy-0.62f)*s,-0.92f*s,0.72f*s,0.3f*s,0.3f*s,(i%3==0?GOLD:Color{232,214,238,255}));
+        }
+        for(int i=0;i<5;i++) voxBox(p,side*(2.2f+i*0.55f)*s,(8.65f-i*0.72f)*s,2.18f*s,0.34f*s,0.58f*s,0.24f*s,i%3==0?GOLD:Color{240,226,248,255});
+        for(int i=0;i<4;i++) voxBox(p,side*4.42f*s,(8.8f-i*1.05f)*s,1.28f*s,1.15f*s,0.42f*s,0.3f*s,i%2?Color{196,150,255,255}:GOLD);
+    }
+    for(int i=-3;i<=3;i++){
+        voxBox(p,i*0.82f*s,(2.15f-fabsf(i)*0.28f)*s,1.72f*s,0.62f*s,3.9f*s-fabsf(i)*0.42f*s,0.28f*s,i%2?dark:main); // robe strips
+        voxBox(p,i*0.82f*s,0.55f*s,1.82f*s,0.46f*s,0.42f*s,0.24f*s,GOLD);
+        voxBox(p,i*1.05f*s,12.85f*s,1.55f*s,0.42f*s,0.72f*s,0.3f*s,i%2?glow:GOLD); // corona/filigrana
+    }
+    for(int i=0;i<14;i++){ float a=time*0.55f+i*0.449f;
+        float rr=(9.5f+(i%4)*1.15f)*s;
+        voxBox(p,cosf(a)*rr,(5.2f+(i%6)*1.25f+sinf(time*1.8f+i)*0.45f)*s,sinf(a)*rr,
+               (0.42f+(i%3)*0.22f)*s,(0.72f+(i%4)*0.28f)*s,0.34f*s,i%3==0?GOLD:glow); }
+    // Occhi fluttuanti + scintille ancestrali, enrage fase 2
+    for(int i=0;i<6;i++){float a=time*0.9f+i*1.047f;
+        float x=cosf(a)*(8.6f+b.phase)*s,z=sinf(a)*(8.6f+b.phase)*s,y=(8.6f+sinf(time*2+i)*1.4f)*s;
+        voxBox(p,x,y,z,.85f*s,.85f*s,.85f*s,WHITE);
+        voxBox(p,x,y,z+0.55f*s,.42f*s,.42f*s,.3f*s,b.phase==2?Color{255,45,45,255}:glow);}
+    if(b.phase==2){ voxBox(p,0,15.0f*s,0,1.7f*s,1.7f*s,1.7f*s,Color{255,60,50,255});
+        eyeRing(0,8.2f,-2.6f,8.8f,0.25f,Color{255,70,60,255}); }
 }
 static void drawVillageLife(float time){
     if(!gDetailVillageSpotOk)return; float gx=gDetailVillageSpot.x*CUBE_SIZE,gz=gDetailVillageSpot.y*CUBE_SIZE;
     float gy=0; if(!groundHeightAtWorld(gx,gz,gy))return;
-    // Cantiere vivo: fondamenta -> muri -> tetto -> casa finita, NPC costruttori.
-    int stage=gGame.buildStage; float u=CUBE_SIZE;
-    Vector3 base={gx+18*u,gy,gz+10*u};
-    voxBox(base,0,.5f*u,0,16*u,1*u,12*u,Color{150,132,112,255});
-    int wallH=std::min(9,2+stage);
-    for(int x=-7;x<=7;x+=2){voxBox(base,x*u,wallH*u*.5f,-5.5f*u,1.8f*u,wallH*u,1*u,Color{226,205,175,255});voxBox(base,x*u,wallH*u*.5f,5.5f*u,1.8f*u,wallH*u,1*u,Color{226,205,175,255});}
-    for(int z=-5;z<=5;z+=2){voxBox(base,-7.5f*u,wallH*u*.5f,z*u,1*u,wallH*u,1.8f*u,Color{210,190,160,255});voxBox(base,7.5f*u,wallH*u*.5f,z*u,1*u,wallH*u,1.8f*u,Color{210,190,160,255});}
-    if(stage>=5)for(int i=0;i<5;i++)voxBox(base,0,(wallH+1+i)*u,0,(17-i*2.6f)*u,1*u,(13-i*1.8f)*u,i%2?Color{150,62,52,255}:Color{176,76,58,255});
-    if(stage>=8){voxBox(base,0,3*u,6.2f*u,3*u,6*u,.6f*u,Color{110,72,42,255});voxBox(base,-4*u,5*u,6.2f*u,2.4f*u,2.4f*u,.5f*u,Color{255,214,130,255});voxBox(base,4*u,5*u,6.2f*u,2.4f*u,2.4f*u,.5f*u,Color{255,214,130,255});}
-    for(int i=0;i<3;i++){ float a=time*.35f+i*2.1f; Vector3 np={base.x+cosf(a)*12*u,gy,base.z+sinf(a)*9*u};
-        drawHero(np,-a,i%4,time*6+i,false,true); }
+    float u=CUBE_SIZE; int stage=gGame.buildStage; int lvl=gGame.villageLevel;
+    // Casa villaggio alto dettaglio (livello casa originale placeHut e oltre):
+    // fondazione pietre singole, intonaco a pannelli, telaio legno a vista con
+    // controventi, cantonali pietra, porta a assi con ferramenta, finestre
+    // incassate con croce/fioriere/persiane, tetto tegola per tegola con
+    // gronda/dormer/camino a corsi, portico, giardino/recinto/props.
+    auto shade=[](Color c,float f){ return Color{(unsigned char)std::clamp((int)(c.r*f),0,255),
+        (unsigned char)std::clamp((int)(c.g*f),0,255),(unsigned char)std::clamp((int)(c.b*f),0,255),c.a}; };
+    auto house=[&](float ox,float oz,int st,Color roof,Color wall){
+        Vector3 base={gx+ox*u,gy,gz+oz*u};
+        auto B=[&](float x,float y,float z,float sx,float sy,float sz,Color c){
+            voxBox(base,x*u,y*u,z*u,sx*u,sy*u,sz*u,c); };
+        unsigned seed=(unsigned)(fabsf(ox)*131+fabsf(oz)*57+st*7);
+        auto rnd=[&](int i){ return ((seed*2654435761u+(unsigned)i*40503u)>>13)%100/100.0f; };
+        const Color wood{122,84,50,255},woodDark{92,60,36,255},woodLight{164,118,74,255};
+        const Color stone{148,144,150,255},stoneDark{112,108,118,255},stoneLight{186,180,172,255};
+        const Color iron{66,64,76,255},brass{206,164,74,255};
+        const Color glow{255,205,116,255},glowCore{255,236,180,255},glowDeep{232,150,64,255};
+        int wallH=std::clamp(2+st,2,9);
+        // --- Fondazione: due corsi di pietre singole sfalsate + soglia ---
+        for(int row=0;row<2;row++){
+            float y=0.45f+row*0.85f;
+            for(int i=0;i<8;i++){ float x=-7.4f+i*2.12f+(row?1.0f:0);
+                Color c=rnd(i+row*20)<0.3f?stoneDark:(rnd(i+row*20)<0.6f?stone:stoneLight);
+                B(x,y,6.05f,2.0f,0.8f,0.9f,c); B(x,y,-6.05f,2.0f,0.8f,0.9f,shade(c,0.92f)); }
+            for(int i=0;i<6;i++){ float z=-5.2f+i*2.12f+(row?1.0f:0);
+                Color c=rnd(i+40+row*20)<0.35f?stoneDark:stone;
+                B(-8.05f,y,z,0.9f,0.8f,2.0f,c); B(8.05f,y,z,0.9f,0.8f,2.0f,shade(c,0.95f)); }
+        }
+        B(0,1.42f,6.1f,16.9f,0.35f,1.1f,stoneLight); B(0,1.42f,-6.1f,16.9f,0.35f,1.1f,stone);
+        B(-8.1f,1.42f,0,1.1f,0.35f,12.9f,stone);   B(8.1f,1.42f,0,1.1f,0.35f,12.9f,stoneLight);
+        // --- Muri: intonaco a pannelli con variazioni e macchie consumate ---
+        for(int side=-1;side<=1;side+=2){
+            for(int i=0;i<8;i++){ float x=-7+i*2;
+                float f=0.94f+rnd(i+side*30)*0.10f;
+                B(x,1.6f+wallH*0.5f,side*5.75f,1.96f,wallH,0.85f,shade(wall,f)); }
+            for(int i=0;i<6;i++){ float z=-5+i*2;
+                float f=0.92f+rnd(i+60+side*30)*0.10f;
+                B(side*7.75f,1.6f+wallH*0.5f,z,0.85f,wallH,1.96f,shade(wall,f*0.97f)); }
+            // macchie intonaco consumato (micro-pannelli a filo muro)
+            for(int i=0;i<10;i++){ float x=-7+rnd(i+90+side*7)*14, y=2.2f+rnd(i+120+side*7)*std::max(1.0f,wallH-1.5f);
+                B(x,y,side*6.22f,0.7f+rnd(i+150)*0.9f,0.55f+rnd(i+160)*0.7f,0.12f,shade(wall,0.84f)); }
+        }
+        // --- Telaio legno a vista: montanti, traverse, controventi ---
+        for(int side=-1;side<=1;side+=2){
+            for(int i=0;i<=4;i++){ float x=-8+i*4;
+                B(x,1.6f+wallH*0.5f,side*6.18f,0.62f,wallH,0.42f,woodDark); }
+            for(int i=0;i<=3;i++){ float z=-6+i*4;
+                B(side*8.18f,1.6f+wallH*0.5f,z,0.42f,wallH,0.62f,woodDark); }
+            B(0,1.85f,side*6.18f,16.6f,0.62f,0.42f,woodDark);
+            B(0,1.6f+wallH-0.3f,side*6.18f,16.6f,0.66f,0.42f,woodDark);
+            if(wallH>=6)B(0,5.9f,side*6.18f,16.6f,0.5f,0.4f,wood);
+            B(side*8.18f,1.85f,0,0.42f,0.62f,12.6f,woodDark);
+            B(side*8.18f,1.6f+wallH-0.3f,0,0.42f,0.66f,12.6f,woodDark);
+            if(wallH>=6)B(side*8.18f,5.9f,0,0.4f,0.5f,12.6f,wood);
+        }
+        if(wallH>=7)for(int sx=-1;sx<=1;sx+=2)for(int i=0;i<6;i++){ // controventi diagonali a gradini
+            B(sx*(7.3f-i*0.52f),8.9f-i*0.52f,6.24f,0.55f,0.55f,0.34f,woodDark);
+            B(sx*(7.3f-i*0.52f),8.9f-i*0.52f,-6.24f,0.55f,0.55f,0.34f,woodDark); }
+        // Cantonali in pietra alternati agli angoli
+        for(int sx=-1;sx<=1;sx+=2)for(int sz=-1;sz<=1;sz+=2)
+            for(int i=0;i<wallH;i++) if(i%2==0)
+                B(sx*8.12f,2.1f+i,sz*6.12f,0.95f,0.9f,0.95f,i%4?stoneLight:stone);
+        // --- Finestre incassate: telaio, croce, vetri ambra, davanzale,
+        //     fioriera, persiane a stecche color tetto, tendina ---
+        auto window=[&](float cx,float cz,int dir,bool sideWall){
+            float wy=6.1f;
+            auto W=[&](float a,float y,float out,float sa,float sy,float so,Color c){
+                if(sideWall)B(cx+dir*out,y,cz+a,so,sy,sa,c); else B(cx+a,y,cz+dir*out,sa,sy,so,c); };
+            W(0,wy,0.02f,2.7f,3.5f,0.5f,Color{58,40,28,255});            // incasso scuro
+            for(int r=0;r<3;r++)for(int col=0;col<2;col++)                // vetri a gradiente
+                W(-0.62f+col*1.24f,wy-1.05f+r*1.05f,0.30f,1.16f,0.98f,0.22f,
+                  r==0?glowCore:(r==1?glow:glowDeep));
+            W(0,wy+1.35f,0.42f,2.5f,0.55f,0.18f,Color{250,244,228,255}); // tendina
+            W(0,wy,0.46f,0.34f,3.3f,0.2f,woodDark);                       // croce verticale
+            W(0,wy,0.46f,2.6f,0.34f,0.2f,woodDark);                       // croce orizzontale
+            W(-1.48f,wy,0.42f,0.5f,3.9f,0.55f,woodDark);                  // telai laterali
+            W( 1.48f,wy,0.42f,0.5f,3.9f,0.55f,woodDark);
+            W(0,wy+1.98f,0.42f,3.5f,0.55f,0.55f,woodDark);                // architrave
+            W(0,wy-1.98f,0.55f,3.7f,0.45f,0.95f,stoneLight);              // davanzale pietra
+            W(0,wy-2.55f,0.72f,3.1f,0.75f,0.85f,wood);                    // fioriera
+            for(int i=0;i<6;i++){ float a=-1.3f+i*0.52f;
+                W(a,wy-2.02f,0.72f,0.5f,0.5f,0.6f,Color{74,146,66,255});
+                if(i%2==0)W(a,wy-1.72f,0.78f,0.34f,0.34f,0.34f,
+                    i%4?Color{238,110,140,255}:Color{250,220,110,255}); }
+            for(int s=-1;s<=1;s+=2){                                      // persiane a stecche
+                W(s*2.25f,wy,0.30f,1.05f,3.6f,0.24f,shade(roof,0.82f));
+                for(int i=0;i<6;i++)W(s*2.25f,wy-1.45f+i*0.58f,0.46f,0.95f,0.26f,0.14f,shade(roof,1.08f));
+                W(s*1.78f,wy+1.2f,0.48f,0.22f,0.4f,0.2f,iron);
+                W(s*1.78f,wy-1.2f,0.48f,0.22f,0.4f,0.2f,iron); }
+        };
+        if(st>=8){ window(-4.6f,6.18f,1,false); window(4.6f,6.18f,1,false);
+                   window(-4.6f,-6.18f,-1,false); window(4.6f,-6.18f,-1,false);
+                   window(8.18f,0,1,true); window(-8.18f,0,-1,true); }
+        // --- Porta a assi + portico con tettoia tegole e lanterna ---
+        if(st>=8){
+            B(0,4.35f,6.05f,3.5f,5.9f,0.7f,Color{52,36,24,255});          // vano
+            for(int i=0;i<4;i++)B(-1.2f+i*0.8f,4.25f,6.42f,0.74f,5.5f,0.34f,
+                i%2?wood:woodLight);                                       // assi verticali
+            for(int i=0;i<3;i++){ float y=2.3f+i*1.95f;
+                B(0,y,6.66f,3.15f,0.42f,0.16f,iron);                       // fasce ferro
+                for(int r=0;r<4;r++)B(-1.2f+r*0.8f,y,6.78f,0.2f,0.2f,0.12f,brass); }
+            B(1.05f,4.35f,6.72f,0.55f,0.75f,0.22f,brass);                  // piastra maniglia
+            B(1.05f,3.95f,6.86f,0.42f,0.42f,0.16f,iron);                   // anello
+            B(0,6.35f,6.62f,1.1f,1.1f,0.2f,glow);                          // finestrella porta
+            B(0,6.35f,6.76f,0.18f,1.1f,0.12f,iron); B(0,6.35f,6.76f,1.1f,0.18f,0.12f,iron);
+            B(-1.95f,4.5f,6.3f,0.6f,6.4f,0.6f,woodDark);                   // stipiti+architrave
+            B( 1.95f,4.5f,6.3f,0.6f,6.4f,0.6f,woodDark);
+            B(0,7.85f,6.3f,4.6f,0.65f,0.65f,woodDark);
+            B(0,0.85f,7.15f,4.8f,0.55f,1.7f,stoneLight);                   // gradini pietra
+            B(0,0.32f,8.05f,5.6f,0.5f,1.5f,stone);
+            for(int s=-1;s<=1;s+=2){                                       // pali portico
+                B(s*3.1f,4.1f,8.7f,0.55f,7.4f,0.55f,woodDark);
+                B(s*3.1f,0.75f,8.7f,1.0f,0.9f,1.0f,stone);
+                B(s*3.1f,7.55f,8.7f,0.85f,0.5f,0.85f,wood);
+                for(int i=0;i<4;i++)B(s*(3.1f-i*0.42f),7.15f-i*0.42f,8.7f,0.42f,0.42f,0.4f,woodDark); }
+            for(int row=0;row<3;row++)for(int i=0;i<7;i++)                  // tettoia tegole
+                B(-3.3f+i*1.1f,8.55f-row*0.42f,7.35f+row*0.85f,1.02f,0.3f,0.95f,
+                  (i+row)%2?roof:shade(roof,0.8f));
+            B(0,8.78f,6.75f,7.6f,0.42f,0.5f,woodDark);                     // trave tettoia
+            B(2.55f,7.3f,6.75f,0.16f,0.9f,0.16f,iron);                     // lanterna porta
+            B(2.55f,6.55f,6.75f,0.72f,0.85f,0.72f,glow);
+            B(2.55f,7.08f,6.75f,0.95f,0.28f,0.95f,iron);
+            B(2.55f,6.05f,6.75f,0.8f,0.24f,0.8f,iron);
+        }
+        // --- Tetto tegola per tegola: piramide a gradini, gronda, colmo ---
+        if(st>=5){
+            int layers=std::min(6,2+st-4); if(st>=9)layers=6;
+            float roofBase=1.6f+wallH;
+            B(0,roofBase+0.1f,0,17.6f,0.55f,13.6f,woodDark);               // gronda legno
+            for(int i=0;i<16;i++){ float x=-8.25f+i*1.1f;                  // travetti gronda
+                B(x,roofBase-0.28f,6.55f,0.4f,0.4f,0.9f,wood);
+                B(x,roofBase-0.28f,-6.55f,0.4f,0.4f,0.9f,wood); }
+            B(0,roofBase+0.02f,7.0f,17.8f,0.34f,0.5f,iron);                // grondaia
+            B(8.75f,roofBase-2.6f,7.0f,0.42f,5.4f,0.42f,iron);             // pluviale
+            for(int layer=0;layer<layers;layer++){
+                float y=roofBase+0.75f+layer*0.92f;
+                float hw=8.8f-layer*1.28f, hd=6.8f-layer*1.02f;
+                B(0,y-0.32f,0,hw*2,0.5f,hd*2,shade(roof,0.55f));           // sotto-tetto scuro
+                int nx=std::max(2,(int)(hw*2/1.12f)), nz=std::max(2,(int)(hd*2/1.12f));
+                for(int i=0;i<nx;i++){ float x=-hw+0.56f+i*(hw*2-1.12f)/std::max(1,nx-1);
+                    Color c=(i+layer)%2?roof:shade(roof,0.88f);
+                    if(rnd(i*3+layer*17)<0.025f)c=Color{96,138,74,255};     // tegola muschio
+                    B(x,y,hd-0.3f,1.04f,0.42f,1.15f,c);
+                    B(x,y,-hd+0.3f,1.04f,0.42f,1.15f,shade(c,0.9f)); }
+                for(int i=0;i<nz;i++){ float z=-hd+0.56f+i*(hd*2-1.12f)/std::max(1,nz-1);
+                    Color c=(i+layer)%2?shade(roof,0.9f):shade(roof,0.74f);
+                    B(hw-0.3f,y,z,1.15f,0.42f,1.04f,c);
+                    B(-hw+0.3f,y,z,1.15f,0.42f,1.04f,shade(c,0.94f)); }
+            }
+            if(st>=9){ float topY=roofBase+0.75f+6*0.92f;
+                B(0,topY-0.2f,0,3.4f,0.55f,1.9f,shade(roof,0.7f));         // colmo
+                for(int i=0;i<3;i++)B(-1.1f+i*1.1f,topY+0.22f,0,1.0f,0.4f,1.5f,
+                    i%2?shade(roof,1.12f):roof);                           // coppi colmo
+                B(0,topY+0.95f,0,0.34f,1.1f,0.34f,brass);                  // pinnacolo
+                B(0,topY+1.65f,0,0.62f,0.62f,0.62f,brass);
+                // Dormer frontale con finestrella e mini-tetto tegole
+                B(0,roofBase+2.5f,4.55f,2.6f,2.6f,1.7f,shade(wall,0.9f));
+                B(0,roofBase+2.6f,5.5f,1.5f,1.7f,0.3f,glow);
+                B(0,roofBase+2.6f,5.72f,0.2f,1.7f,0.14f,woodDark);
+                B(0,roofBase+2.6f,5.72f,1.5f,0.2f,0.14f,woodDark);
+                for(int row=0;row<2;row++)for(int i=0;i<3;i++)
+                    B(-1.15f+i*1.15f,roofBase+4.15f-row*0.5f,4.9f+row*0.75f,1.08f,0.34f,0.95f,
+                      (i+row)%2?roof:shade(roof,0.82f));
+                // Camino a corsi di mattoni con cappello e fumo
+                float chx=5.4f,chz=-2.2f;
+                for(int i=0;i<6;i++){ float y=roofBase+2.6f+i*0.78f;
+                    B(chx,y,chz,2.0f,0.72f,2.0f,i%2?Color{158,96,78,255}:Color{140,82,68,255});
+                    B(chx,y+0.38f,chz,2.14f,0.16f,2.14f,stoneLight); }
+                B(chx,roofBase+7.65f,chz,2.7f,0.5f,2.7f,stone);
+                B(chx,roofBase+8.15f,chz,1.5f,0.55f,1.5f,Color{70,62,66,255});
+                for(int i=0;i<4;i++){ float yy=roofBase+9.3f+i*1.55f+sinf(time*1.7f+i+ox)*0.35f;
+                    B(chx+sinf(time+i+oz)*0.8f,yy,chz,1.4f+i*0.55f,1.05f,1.4f+i*0.55f,
+                      Color{235,235,240,(unsigned char)(185-i*32)}); }
+            }
+        }
+        // --- Cantiere: impalcatura a tavole, scala, corde, secchi, materiali ---
+        if(st<9){
+            for(int sx=-1;sx<=1;sx+=2)for(int sz=-1;sz<=1;sz+=2){
+                B(sx*9.3f,6.2f,sz*7.3f,0.55f,12.4f,0.55f,wood);
+                B(sx*9.3f,0.5f,sz*7.3f,1.1f,0.8f,1.1f,stone); }
+            for(int lvl=0;lvl<3;lvl++){ float y=4.2f+lvl*3.6f;
+                for(int i=0;i<8;i++)B(-8.4f+i*2.4f,y,7.3f,2.3f,0.32f,1.5f,i%2?woodLight:wood);
+                B(0,y+1.7f,7.3f,18.8f,0.3f,0.3f,woodDark);
+                B(0,y+0.85f,7.3f,18.8f,0.22f,0.22f,wood); }
+            for(int i=0;i<9;i++)B(10.15f,1.2f+i*1.25f,3.2f,0.34f,0.3f,1.7f,woodLight); // scala pioli
+            B(10.15f,6.2f,2.45f,0.36f,12.2f,0.36f,woodDark);
+            B(10.15f,6.2f,3.95f,0.36f,12.2f,0.36f,woodDark);
+            B(-9.3f,10.6f,0,0.16f,3.4f,0.16f,Color{196,172,128,255});      // corda+secchio
+            B(-9.3f,8.6f,0,0.95f,1.0f,0.95f,iron);
+            for(int i=0;i<5;i++)B(-6.5f+i*0.2f,0.55f+i*0.52f,9.6f,4.6f-i*0.35f,0.48f,1.1f,woodLight); // tavole
+            for(int i=0;i<4;i++)for(int j=0;j<3;j++)                        // pila mattoni
+                B(6.8f+(j%2)*0.7f,0.5f+i*0.62f,9.4f+j*0.85f,1.5f,0.55f,0.78f,
+                  (i+j)%2?Color{158,96,78,255}:Color{140,82,68,255});
+        }
+        // --- Giardino: sentiero lastre, recinto, aiuole, cespugli, props ---
+        if(st>=8){
+            for(int i=0;i<4;i++)B((i%2?0.35f:-0.35f),0.16f,9.6f+i*1.65f,2.6f,0.3f,1.45f,
+                i%2?stoneLight:stone);                                      // lastre sentiero
+            for(int sx=-1;sx<=1;sx+=2){
+                for(int i=0;i<5;i++){ float x=sx*(3.6f+i*1.85f);
+                    B(x,1.15f,13.6f,0.42f,2.3f,0.42f,woodDark);
+                    B(x,2.42f,13.6f,0.58f,0.3f,0.58f,wood); }
+                B(sx*7.3f,1.85f,13.6f,7.8f,0.34f,0.3f,wood);
+                B(sx*7.3f,0.95f,13.6f,7.8f,0.3f,0.28f,woodLight); }
+            B(-2.9f,1.5f,13.6f,0.4f,3.0f,0.4f,woodDark);                    // cancello
+            B(2.9f,1.5f,13.6f,0.4f,3.0f,0.4f,woodDark);
+            B(-1.45f,1.35f,13.6f,2.7f,1.9f,0.22f,wood);
+            for(int i=0;i<4;i++)B(-2.45f+i*0.68f,1.35f,13.78f,0.3f,1.9f,0.14f,woodDark);
+            for(int sx=-1;sx<=1;sx+=2){                                     // aiuole fiorite
+                B(sx*6.4f,0.42f,9.8f,5.2f,0.8f,3.0f,Color{96,68,46,255});
+                B(sx*6.4f,0.9f,9.8f,5.4f,0.3f,3.2f,woodDark);
+                for(int i=0;i<9;i++){ float x=sx*6.4f-2.1f+(i%3)*2.1f, z=9.0f+(i/3)*0.95f;
+                    B(x,1.35f,z,0.62f,0.7f,0.62f,Color{70,140,62,255});
+                    B(x,1.85f,z,0.4f,0.4f,0.4f,i%3==0?Color{238,110,140,255}:
+                        i%3==1?Color{250,220,110,255}:Color{245,245,255,255}); } }
+            for(int sx=-1;sx<=1;sx+=2){                                     // cespugli angolo
+                B(sx*9.6f,1.15f,6.4f,2.5f,2.3f,2.5f,Color{62,124,58,255});
+                B(sx*9.6f,2.55f,6.4f,1.8f,0.9f,1.8f,Color{82,152,70,255});
+                for(int i=0;i<5;i++)B(sx*9.6f-0.8f+rnd(i+sx*9)*1.6f,1.6f+rnd(i+40)*1.3f,7.75f,
+                    0.34f,0.34f,0.3f,Color{250,190,90,255}); }
+            // Legnaia laterale: tronchi con teste chiare + tettoia
+            for(int r=0;r<3;r++)for(int i=0;i<4;i++){
+                B(9.55f,0.75f+r*0.95f,-3.4f+i*1.05f,1.9f,0.88f,0.95f,(r+i)%2?woodDark:wood);
+                B(10.55f,0.75f+r*0.95f,-3.4f+i*1.05f,0.18f,0.7f,0.78f,woodLight); }
+            B(9.55f,3.55f,-1.85f,2.6f,0.32f,5.2f,shade(roof,0.85f));
+            // Casse con listelli + barile a doghe + panca
+            B(-9.7f,1.25f,2.6f,2.7f,2.5f,2.7f,woodLight);
+            B(-9.7f,1.25f,4.02f,2.85f,0.4f,0.2f,woodDark);
+            B(-9.7f,2.62f,2.6f,2.85f,0.3f,2.85f,wood);
+            B(-9.7f,1.25f,2.6f,0.4f,2.6f,2.85f,woodDark);
+            B(-9.6f,3.75f,2.7f,2.0f,1.9f,2.0f,wood);
+            B(-9.6f,3.75f,3.78f,2.15f,0.34f,0.18f,woodDark);
+            for(int i=0;i<3;i++)B(-9.8f,0.75f+i*0.95f,-1.6f,2.15f-i*0.22f,0.9f,2.15f-i*0.22f,wood);
+            B(-9.8f,1.25f,-1.6f,2.32f,0.3f,2.32f,iron);
+            B(-9.8f,2.35f,-1.6f,2.05f,0.28f,2.05f,iron);
+            B(6.9f,1.05f,8.9f,3.6f,0.42f,1.25f,woodLight);                  // panca
+            B(5.6f,0.45f,8.9f,0.45f,0.9f,1.05f,woodDark);
+            B(8.2f,0.45f,8.9f,0.45f,0.9f,1.05f,woodDark);
+            B(6.9f,2.15f,8.35f,3.6f,0.36f,0.3f,wood);
+            // Rampicante angolo frontale
+            for(int i=0;i<7;i++){ float y=2.0f+i*1.05f;
+                B(-8.35f+sinf(i*1.7f+ox)*0.4f,y,6.45f,0.85f,0.95f,0.4f,
+                  i%2?Color{70,140,62,255}:Color{88,164,74,255});
+                if(i%3==0)B(-8.0f,y+0.4f,6.6f,0.34f,0.34f,0.3f,Color{238,140,180,255}); }
+            // Lanterna giardino su palo curvo
+            B(-4.9f,3.1f,12.6f,0.42f,6.2f,0.42f,woodDark);
+            B(-4.35f,6.35f,12.6f,1.5f,0.36f,0.36f,woodDark);
+            B(-3.75f,5.75f,12.6f,0.14f,0.85f,0.14f,iron);
+            B(-3.75f,5.05f,12.6f,0.78f,0.95f,0.78f,glow);
+            B(-3.75f,5.65f,12.6f,1.05f,0.3f,1.05f,iron);
+        }
+        return base;
+    };
+    // Casa principale in costruzione + case completate con la crescita (stadio/livello)
+    Vector3 mainBase=house(18,10,std::min(stage,10),Color{150,62,52,255},Color{226,205,175,255});
+    if(stage>=6) house(-20,14,std::min(10,stage-2),Color{70,110,160,255},Color{232,220,198,255});
+    if(stage>=10)house(20,-18,std::min(10,stage-4),Color{80,140,84,255},Color{238,226,205,255});
+    if(stage>=14)house(-22,-16,10,Color{150,92,170,255},Color{230,214,200,255});
+    if(stage>=18)house(2,34,10,Color{210,150,60,255},Color{240,230,210,255});
+    if(lvl>=3)house(-2,-36,10,Color{90,170,190,255},Color{236,228,212,255});
+    // Piazza, sentieri, pozzo, bancarelle mercato, lanterne, stendardi, recinto
+    voxBox(Vector3{gx,gy,gz},0,.28f*u,0,34*u,.55f*u,26*u,Color{196,178,150,255});
+    voxBox(Vector3{gx,gy,gz},9*u,.34f*u,8*u,26*u,.6f*u,5*u,Color{214,196,164,255});
+    voxBox(Vector3{gx,gy,gz},-8*u,.34f*u,-6*u,5*u,.6f*u,34*u,Color{214,196,164,255});
+    Vector3 well={gx-8*u,gy,gz+2*u};
+    voxBox(well,0,1.5f*u,0,6*u,3*u,6*u,Color{150,148,158,255});
+    voxBox(well,0,3.2f*u,0,4.4f*u,.7f*u,4.4f*u,Color{70,150,220,255});
+    voxBox(well,-3.2f*u,5*u,0,.8f*u,7*u,.8f*u,Color{130,92,56,255});
+    voxBox(well,3.2f*u,5*u,0,.8f*u,7*u,.8f*u,Color{130,92,56,255});
+    voxBox(well,0,8.8f*u,0,9*u,.8f*u,7*u,Color{150,62,52,255});
+    const Color stallCols[4]={{210,80,70,255},{80,140,210,255},{90,180,100,255},{230,180,70,255}};
+    int stalls=std::clamp(1+stage/5+lvl/2,1,4);
+    for(int i=0;i<stalls;i++){ Vector3 st={gx+(-16+i*11)*u,gy,gz-12*u};
+        voxBox(st,0,2*u,0,8*u,4*u,5*u,Color{170,124,76,255});
+        for(int x=-4;x<=4;x+=4)voxBox(st,x*u,5*u,0,.7f*u,6*u,.7f*u,Color{130,92,56,255});
+        for(int r=0;r<3;r++)voxBox(st,0,(8.2f-r*.55f)*u,(r-1)*2.2f*u,10*u,.65f*u,3.2*u,r%2?WHITE:stallCols[i]);
+        for(int k=0;k<5;k++)voxBox(st,(-3+k*1.5f)*u,4.55f*u,1.2f*u,1.15f*u,1.15f*u,1.15f*u,
+            k%2?Color{240,170,70,255}:Color{120,200,90,255}); // merci colorate
+    }
+    for(int i=0;i<6;i++){ float a=i*1.047f; Vector3 lp={gx+cosf(a)*24*u,gy,gz+sinf(a)*19*u};
+        voxBox(lp,0,4.5f*u,0,.8f*u,9*u,.8f*u,Color{92,70,52,255});
+        voxBox(lp,0,9.6f*u,0,1.7f*u,1.7f*u,1.7f*u,Color{255,214,130,255});
+        if(i%2==0)voxBox(lp,1.5f*u,7.6f*u,0,2.6f*u,3.8f*u,.35f*u,stallCols[i%4]); }
+    for(int x=-26;x<=26;x+=4){ if(abs(x)<5)continue;
+        voxBox(Vector3{gx+x*u,gy,gz+26*u},0,1.8f*u,0,.65f*u,3.6f*u,.65f*u,Color{150,108,64,255}); }
+    voxBox(Vector3{gx,gy,gz+26*u},-16*u,2.7f*u,0,22*u,.55f*u,.55f*u,Color{170,124,76,255});
+    voxBox(Vector3{gx,gy,gz+26*u},16*u,2.7f*u,0,22*u,.55f*u,.55f*u,Color{170,124,76,255});
+    // NPC con routine: costruttori al cantiere, mercante, abitanti in piazza, guardia
+    for(int i=0;i<3;i++){ float a=time*.35f+i*2.1f;
+        Vector3 np={mainBase.x+cosf(a)*12*u,gy,mainBase.z+sinf(a)*9*u};
+        drawHero(np,-a,i%4,time*6+i,false,true,(i*7+3)%30); }
+    int inhabitants=std::clamp(2+stage/3+lvl,2,10);
+    for(int i=0;i<inhabitants;i++){
+        float speed=0.10f+(i%4)*0.025f; float a=time*speed+i*2.399f;
+        float rad=(13+(i%3)*6)*u;
+        Vector3 np={gx+cosf(a)*rad,gy,gz+sinf(a)*rad*0.72f};
+        float yaw=atan2f(-sinf(a),-cosf(a)*0.72f);
+        drawHero(np,yaw,i%4,time*6.5f+i*1.7f,false,true,(i*5+1)%30);
+    }
+    // Mercante fermo alla bancarella + guardia che pattuglia il recinto
+    drawHero(Vector3{gx-16*u,gy,gz-8.5f*u},3.14159f,1,sinf(time*2)*0.4f,false,true,26);
+    float patrol=sinf(time*0.22f)*22*u;
+    drawHero(Vector3{gx+patrol,gy,gz+23*u},cosf(time*0.22f)>0?1.57f:-1.57f,2,time*7,false,true,1);
+
+    // Props villaggio micro-dettaglio reference: casse, cartello, fiori, cristalli
+    for(int i=0;i<6;i++){ Vector3 cp={gx+(-24+i*9)*u,gy,gz+18*u};
+        voxBox(cp,0,1.25f*u,0,3.4f*u,2.5f*u,3.4f*u,Color{176,128,78,255});
+        voxBox(cp,0,1.25f*u,1.78f*u,3.55f*u,0.42f*u,0.24f*u,Color{118,78,44,255});
+        voxBox(cp,0,2.62f*u,0,3.55f*u,0.34f*u,3.55f*u,Color{198,148,92,255});
+        voxBox(cp,1.78f*u,1.25f*u,0,0.24f*u,2.55f*u,3.55f*u,Color{118,78,44,255});
+    }
+    { Vector3 sp={gx+14*u,gy,gz-2*u}; // cartello + lanterna + stendardo
+      voxBox(sp,0,5*u,0,.75f*u,10*u,.75f*u,Color{112,76,46,255});
+      voxBox(sp,2.4f*u,8.6f*u,0,5.4f*u,2.2f*u,.45f*u,Color{176,128,78,255});
+      voxBox(sp,2.4f*u,8.6f*u,.32f*u,4.5f*u,.42f*u,.2f*u,Color{92,58,34,255});
+      voxBox(sp,-2.8f*u,9.2f*u,0,4.6f*u,.65f*u,.65f*u,Color{92,62,40,255});
+      voxBox(sp,-4.7f*u,7.5f*u,0,1.65f*u,2.5f*u,1.65f*u,Color{255,214,130,255});
+      voxBox(sp,-4.7f*u,8.95f*u,0,2.05f*u,.45f*u,2.05f*u,Color{70,52,42,255});
+      voxBox(sp,5.8f*u,6.4f*u,0,3.1f*u,5.8f*u,.32f*u,Color{92,52,150,255});
+      voxBox(sp,5.8f*u,6.4f*u,.24f*u,1.25f*u,1.25f*u,.18f*u,GOLD);
+    }
+    for(int i=0;i<42;i++){ float a=i*2.399f; float rr=(18+(i%7)*3.2f)*u;
+        Vector3 fp={gx+cosf(a)*rr,gy+0.75f*u,gz+sinf(a)*rr*0.72f};
+        voxBox(fp,0,0,0,.55f*u,.75f*u,.55f*u,i%3==0?Color{255,150,190,255}:i%3==1?Color{255,225,120,255}:Color{245,245,255,255});
+        voxBox(fp,0,-.55f*u,0,.28f*u,.65f*u,.28f*u,Color{70,150,70,255});
+    }
+    for(int i=0;i<5;i++){ Vector3 cr={gx+(27+i*1.7f)*u,gy,gz-24*u};
+        voxBox(cr,0,(1.6f+i*0.55f)*u,0,1.15f*u,(3.2f+i*1.1f)*u,1.15f*u,i%2?Color{150,90,255,255}:Color{96,220,255,255});
+        voxBox(cr,0,(3.5f+i*1.1f)*u,0,.62f*u,.9f*u,.62f*u,WHITE);
+    }
+    // Animali voxel semplici quando il villaggio cresce
+    if(stage>=8)for(int i=0;i<3;i++){ float a=time*0.16f+i*2.1f;
+        Vector3 ap={gx+cosf(a)*30*u,gy+1.1f*u,gz+20*u+sinf(a)*5*u};
+        voxBox(ap,0,0,0,4.2f*u,2.6f*u,2.4f*u,i==0?Color{240,238,232,255}:Color{196,160,120,255});
+        voxBox(ap,2.7f*u,.8f*u,0,1.8f*u,1.8f*u,1.8f*u,i==0?Color{230,226,220,255}:Color{170,132,96,255});
+        for(int lx=-1;lx<=1;lx+=2)for(int lz=-1;lz<=1;lz+=2)
+            voxBox(ap,lx*1.5f*u,-1.9f*u,lz*.8f*u,.65f*u,1.8f*u,.65f*u,Color{120,96,72,255}); }
 }
 static void drawGameActors(Vector3 playerPos,float playerVisualY,float yaw,float walkPhase,bool inDungeon){
     Vector3 pp={playerPos.x,playerVisualY,playerPos.z};
     if(inDungeon&&gGame.master){ for(int i=0;i<4;i++){ if(i==gGame.active)continue; float a=yaw+(i-1)*0.9f;
         Vector3 fp={pp.x+sinf(a)*0.16f,pp.y,pp.z-cosf(a)*0.16f}; if(dungeonWalkableWorld(fp.x,fp.z))drawHero(fp,yaw,i,gGame.time*7+i,false); } }
     drawHero(pp,yaw,gGame.active,walkPhase,gGame.attackTimer>0.12f);
-    if(inDungeon){ for(auto&e:gGame.enemies)if(e.alive&&hypotf(e.pos.x-pp.x,e.pos.z-pp.z)<1.5f)drawEnemy(e,gGame.time); drawBoss(gGame.time); }
+    if(inDungeon){ for(auto&e:gGame.enemies)if(e.alive&&hypotf(e.pos.x-pp.x,e.pos.z-pp.z)<1.5f)drawEnemy(e,gGame.time); drawBoss(gGame.time);
+        for(auto&pr:gGame.projectiles)if(pr.alive){DrawCube(pr.pos,0.026f,0.026f,0.026f,pr.color);
+            DrawCube(Vector3{pr.pos.x-pr.vel.x*0.045f,pr.pos.y,pr.pos.z-pr.vel.z*0.045f},0.016f,0.016f,0.016f,WHITE);} }
     else drawVillageLife(gGame.time);
 }
 // --- UI snella ---
@@ -8752,13 +9541,18 @@ static void drawGameUI(bool inDungeon,bool nearVillage){
         DrawText(TextFormat("%d",gGame.heroes[i].level),40,y+8,22,BLACK);
         DrawText(i==gGame.active?"attivo":ORDER_NAMES[gGame.orders[i]],74,y+9,20,Color{235,228,255,255}); }
     DrawText(TextFormat("Oro %d  Pozioni %d  Villaggio Lv%d",gGame.gold+gGame.runGold,gGame.potions,gGame.villageLevel),28,322,22,Color{255,224,150,255});
-    if(inDungeon)DrawText(TextFormat("%s Lv%d%s  Loot %d  Kill %d",dungeonKindName(gGame.currentKind),gGame.dungeonLevel[gGame.currentKind],gGame.master?"  MAESTRO":"",gGame.runGold,gGame.kills),560,28,26,Color{255,232,190,255});
+    if(inDungeon){ const char* dh=TextFormat("%s Lv%d%s  Loot %d  Kill %d",dungeonKindName(gGame.currentKind),gGame.dungeonLevel[gGame.currentKind],gGame.master?"  MAESTRO":"",gGame.runGold,gGame.kills);
+        if(gGame.boss.active&&gGame.boss.alive)DrawText(dh,28,356,22,Color{255,232,190,255}); else DrawText(dh,960-MeasureText(dh,26)/2,28,26,Color{255,232,190,255}); }
     else if(nearVillage)DrawText("Villaggio vivo - Y/V servizi",760,28,26,Color{255,232,190,255});
-    const char* acts[5]={"X attacco","Y abilita'","B roll","LB/RB party","A interagisci"};
+    const char* acts[5]={"X attacco","Y/RT abilita'","B/LT roll","LB/RB party","A interagisci"};
     for(int i=0;i<5;i++){int x=610+i*150;uiPanel(x,990,132,52);DrawText(acts[i],x+12,1005,20,WHITE);}
-    if(gGame.boss.active&&gGame.boss.alive){ DrawText(gGame.boss.name,760,76,34,Color{255,220,190,255});
-        DrawRectangle(560,118,800,14,Color{50,24,34,255});DrawRectangle(560,118,(int)(800*std::clamp(gGame.boss.hp/gGame.boss.maxHp,0.0f,1.0f)),14,Color{235,60,60,255});
-        for(int i=1;i<3;i++)DrawRectangle(560+i*266,114,3,22,WHITE); }
+    if(gGame.slowTimer>0)DrawText("TEMPO RALLENTATO",28,356,22,Color{150,240,230,255});
+    if(gGame.abilityCd>0)DrawText(TextFormat("Abilita' %.1fs",gGame.abilityCd),610,962,20,Color{190,220,255,255});
+    if(gGame.boss.active&&gGame.boss.alive){ uiPanel(520,52,880,96); DrawText(gGame.boss.name,960-MeasureText(gGame.boss.name,34)/2,64,34,Color{255,220,190,255});
+        const char* bs=TextFormat("%s | %s | debolezza %s",gGame.boss.title,BOSS_PATTERN_NAMES[gGame.boss.pattern],HERO_DEFS[gGame.boss.weakness].name);
+        DrawText(bs,960-MeasureText(bs,20)/2,104,20,Color{235,220,255,255});
+        DrawRectangle(560,132,800,14,Color{50,24,34,255});DrawRectangle(560,132,(int)(800*std::clamp(gGame.boss.hp/gGame.boss.maxHp,0.0f,1.0f)),14,Color{235,60,60,255});
+        for(int i=1;i<3;i++)DrawRectangle(560+i*266,128,3,22,WHITE); }
     if(gGame.messageTimer>0){int tw=MeasureText(gGame.message,26);uiPanel(960-tw/2-18,850,tw+36,48);DrawText(gGame.message,960-tw/2,861,26,Color{255,238,200,255});}
     if(gGame.menu==1){ uiPanel(330,60,1260,920); DrawText("SET 30 x 7 = 210 prop  (Tab chiudi, Invio equipaggia)",380,82,32,Color{255,224,150,255});
         for(int i=0;i<30;i++){int col=i/15,row=i%15,x=380+col*610,y=132+row*48;const GearSetDef&g=GEAR_SETS[i];
@@ -8767,8 +9561,13 @@ static void drawGameUI(bool inDungeon,bool nearVillage){
             DrawText(TextFormat("%s %d/7 %s",g.name,ownedPieces(i),g.rarity),x+42,y+2,22,i==gGame.equippedSet?GOLD:WHITE);}
         const GearSetDef&g=GEAR_SETS[gGame.menuSel];
         DrawText(TextFormat("%s | %s | %d oro | DMG %.0f DEF %.0f SPD %.1f CRIT %.0f MAG %.0f",g.type,g.material,g.price,g.dmg,g.def,g.spd,g.crit,g.mag),380,862,24,WHITE);
-        DrawText(TextFormat("Bonus 2: %s   4: %s   7: %s",g.bonus2,g.bonus4,g.bonus7),380,900,22,Color{190,230,255,255}); }
-    if(gGame.menu==2){ uiPanel(560,150,800,760); DrawText(TextFormat("VILLAGGIO Lv%d  cantiere %d/12",gGame.villageLevel,gGame.buildStage),620,190,36,Color{255,224,150,255});
+        DrawText(TextFormat("Bonus 2: %s   4: %s   7: %s",g.bonus2,g.bonus4,g.bonus7),380,892,22,Color{190,230,255,255});
+        for(int pi=0;pi<7;pi++){int x=380+pi*92,y=918;bool own=gGame.owned[gGame.menuSel][pi];
+            DrawRectangle(x,y,54,42,own?g.primary:Color{42,38,54,255});
+            DrawRectangle(x+8,y+7,38,28,own?g.secondary:Color{58,52,72,255});
+            DrawRectangle(x+19,y+13,16,16,own?g.accent:Color{90,84,104,255});
+            DrawText(GEAR_PIECES[pi],x-2,y+45,15,own?WHITE:Color{150,144,164,255});} }
+    if(gGame.menu==2){ uiPanel(560,150,800,760); DrawText(TextFormat("VILLAGGIO Lv%d  cantiere %d/24  (%.0f%%)",gGame.villageLevel,gGame.buildStage,gGame.villageProgress*100),620,190,34,Color{255,224,150,255});
         const char* items[8]={"Fabbro: potenzia arma (80 oro+2 minerali)","Incantatore: incanta (100 oro+1 cristallo)","Mercante: vendi materiali extra","Cucina: pozione (2 funghi+1 carne)","Bacheca missioni","Cambia ordine compagno","Ordini raccolta ora (60%)","Chiudi"};
         for(int i=0;i<8;i++){int y=270+i*68;if(i==gGame.menuSel)DrawRectangle(610,y-8,700,52,Color{72,52,110,255});DrawText(items[i],630,y,27,WHITE);}
         DrawText(TextFormat("Oro %d  Funghi %d Carne %d Foglie %d Minerali %d Cristalli %d Essenze %d",gGame.gold,gGame.materials[0],gGame.materials[1],gGame.materials[2],gGame.materials[3],gGame.materials[4],gGame.materials[5]),610,835,23,Color{220,235,255,255}); }
@@ -9157,7 +9956,7 @@ int main(int argc, char** argv) {
         strcmp(autotestView,"lensmove")==0 ||
         strncmp(autotestView,"demo",4)==0 || strcmp(autotestView,"forestdungeon")==0 || strcmp(autotestView,"mountaindungeon")==0 || (strcmp(autotestView,"celestialdungeon")==0||(strcmp(autotestView,"voidcastle")==0||strcmp(autotestView,"voidbridge")==0||strcmp(autotestView,"voidpiazza")==0||strcmp(autotestView,"voidhall")==0||strcmp(autotestView,"articulatedtour")==0)))
         && !gDungeonEntrances.empty()) {
-        int wantKind = (strcmp(autotestView,"demotempo")==0)?4:((strcmp(autotestView,"demoboss")==0||strcmp(autotestView,"demovoid")==0)?3:((strcmp(autotestView,"forestdungeon")==0||strcmp(autotestView,"lensforest")==0||strcmp(autotestView,"demoforest")==0)?1:((strcmp(autotestView,"mountaindungeon")==0||strcmp(autotestView,"lensmountain")==0||strcmp(autotestView,"demomountain")==0)?2:((strcmp(autotestView,"celestialdungeon")==0||(strcmp(autotestView,"voidcastle")==0||strcmp(autotestView,"voidbridge")==0||strcmp(autotestView,"voidpiazza")==0||strcmp(autotestView,"voidhall")==0||strcmp(autotestView,"articulatedtour")==0||strcmp(autotestView,"lenscastle")==0||strcmp(autotestView,"lensmove")==0))?3:0))));
+        int wantKind = (strcmp(autotestView,"demotempo")==0)?4:((strcmp(autotestView,"demoboss")==0||strcmp(autotestView,"demoancestral")==0||strcmp(autotestView,"demovoid")==0)?3:((strcmp(autotestView,"forestdungeon")==0||strcmp(autotestView,"lensforest")==0||strcmp(autotestView,"demoforest")==0)?1:((strcmp(autotestView,"mountaindungeon")==0||strcmp(autotestView,"lensmountain")==0||strcmp(autotestView,"demomountain")==0)?2:((strcmp(autotestView,"celestialdungeon")==0||(strcmp(autotestView,"voidcastle")==0||strcmp(autotestView,"voidbridge")==0||strcmp(autotestView,"voidpiazza")==0||strcmp(autotestView,"voidhall")==0||strcmp(autotestView,"articulatedtour")==0||strcmp(autotestView,"lenscastle")==0||strcmp(autotestView,"lensmove")==0))?3:0))));
         int entranceIdx=0;
         for(int i=0;i<(int)gDungeonEntrances.size();i++) if(gDungeonEntrances[i].kind==wantKind) entranceIdx=i;
         player.position = {gDungeonEntrances[entranceIdx].x * CUBE_SIZE,
@@ -9165,12 +9964,15 @@ int main(int argc, char** argv) {
                            gDungeonEntrances[entranceIdx].z * CUBE_SIZE};
         enterDungeon(entranceIdx);
         if (strncmp(autotestView,"demo",4)==0) {
-            if(strcmp(autotestView,"demoboss")==0||strcmp(autotestView,"demotour")==0){
-                gGame.dungeonLevel[wantKind]=5; spawnDungeonActors(wantKind,5,true);
+            if(strcmp(autotestView,"demoboss")==0||strcmp(autotestView,"demoancestral")==0||strcmp(autotestView,"demotour")==0){
+                int bossLevel=strcmp(autotestView,"demoancestral")==0?25:5;
+                gGame.dungeonLevel[wantKind]=bossLevel; spawnDungeonActors(wantKind,bossLevel,true);
+                if(strcmp(autotestView,"demoancestral")==0&&gGame.boss.active)gGame.boss.hp=gGame.boss.maxHp*0.25f;
                 player.position={gDunAltar.x*CUBE_SIZE,CUBE_SIZE,(gDunAltar.y+17.0f)*CUBE_SIZE};
                 if(gGame.boss.active)gGame.boss.pos={gDunAltar.x*CUBE_SIZE,CUBE_SIZE,gDunAltar.y*CUBE_SIZE};
                 gGame.attackTimer=0.3f;
-            } else if(strcmp(autotestView,"demogear")==0){ gGame.menu=1; gGame.menuSel=17; for(int i=0;i<7;i++)gGame.owned[17][i]=true; }
+            } else if(strcmp(autotestView,"demogear")==0){ gGame.menu=1; gGame.menuSel=22; gGame.equippedSet=22; for(int i=0;i<7;i++)gGame.owned[22][i]=true; }
+            else if(strcmp(autotestView,"demovillage2")==0){ /* handled below surface */ }
             else if(strcmp(autotestView,"demovillage")==0){ /* handled below surface */ }
             else { // democombat / demotempo: nemici vicini allo spawn
                 player.position={gDunSpawn.x*CUBE_SIZE,CUBE_SIZE,gDunSpawn.y*CUBE_SIZE};
@@ -9227,8 +10029,10 @@ int main(int argc, char** argv) {
         }
     }
 
-    if(autotest&&autotestView&&strcmp(autotestView,"demovillage")==0){
-        inDungeon=false; gGame.menu=2; gGame.buildStage=7;
+    if(autotest&&autotestView&&(strcmp(autotestView,"demovillage")==0||strcmp(autotestView,"demovillage2")==0)){
+        inDungeon=false; gGame.menu=strcmp(autotestView,"demovillage2")==0?0:2;
+        gGame.buildStage=strcmp(autotestView,"demovillage2")==0?19:7;
+        gGame.villageLevel=strcmp(autotestView,"demovillage2")==0?5:2; gGame.villageProgress=0.65f;
         if(gDetailVillageSpotOk){ float gy=0; float vx=gDetailVillageSpot.x*CUBE_SIZE,vz=gDetailVillageSpot.y*CUBE_SIZE; groundHeightAtWorld(vx,vz,gy);
             player.position={vx,gy,vz}; surfaceReturnPos=player.position; }
     }
@@ -9245,7 +10049,7 @@ int main(int argc, char** argv) {
          strcmp(autotestView,"arch")==0 || strcmp(autotestView,"altar")==0 ||
          strcmp(autotestView,"mine")==0 || strcmp(autotestView,"portalclose")==0 ||
          strcmp(autotestView,"garden")==0 || strcmp(autotestView,"ruinsentrance")==0 || strcmp(autotestView,"dungeontour")==0 || strcmp(autotestView,"biometour")==0 || strcmp(autotestView,"forestentrance")==0 || strcmp(autotestView,"mountainentrance")==0 || strcmp(autotestView,"celestialentrance")==0);
-    float cameraDistance = (autotest&&autotestView&&(strcmp(autotestView,"demoboss")==0||strcmp(autotestView,"demotour")==0)) ? 2.65f : (inDungeon ? 1.85f :
+    float cameraDistance = (autotest&&autotestView&&(strcmp(autotestView,"demoboss")==0||strcmp(autotestView,"demoancestral")==0||strcmp(autotestView,"demotour")==0)) ? 3.05f : (inDungeon ? 1.85f :
         ((autotest && autotestView && strcmp(autotestView, "cave") == 0)
         ? 0.85f : (propCloseView ? ((strcmp(autotestView,"village")==0||strcmp(autotestView,"grove")==0||
                                      strcmp(autotestView,"ruins")==0||strcmp(autotestView,"portal")==0)
@@ -9370,6 +10174,9 @@ int main(int argc, char** argv) {
         leftX  = applyDeadzone(leftX,  MOVE_STICK_DEADZONE);
         leftY  = applyDeadzone(leftY,  MOVE_STICK_DEADZONE);
         rightX = applyDeadzone(rightX, CAMERA_STICK_DEADZONE);
+        // Curva analogica Xbox: preciso vicino al centro, pieno a fondo corsa.
+        auto analogCurve=[](float v){ return v*(0.72f+0.28f*fabsf(v)); };
+        leftX=analogCurve(leftX); leftY=analogCurve(leftY); rightX=analogCurve(rightX);
 
         // Tastiera come alternativa al controller: WASD/frecce e Q/E.
         if (IsKeyDown(KEY_A) || IsKeyDown(KEY_LEFT))  leftX -= 1.0f;
@@ -9743,8 +10550,9 @@ int main(int argc, char** argv) {
         };
         // Limito la velocita' massima anche in diagonale
         if(gGame.rollTimer>0){targetVelocity.x*=1.9f;targetVelocity.y*=1.9f;}
+        if(gGame.slowTimer>0){targetVelocity.x*=0.55f;targetVelocity.y*=0.55f;}
         float targetSpeed = hypotf(targetVelocity.x, targetVelocity.y);
-        float _maxSpeed=PLAYER_MOVE_SPEED*(gGame.rollTimer>0?1.9f:1.0f)*HERO_DEFS[gGame.active].spd;
+        float _maxSpeed=PLAYER_MOVE_SPEED*(gGame.rollTimer>0?1.9f:1.0f)*HERO_DEFS[gGame.active].spd*(gGame.slowTimer>0?0.55f:1.0f);
         if (targetSpeed > _maxSpeed) {
             targetVelocity.x *= _maxSpeed / targetSpeed;
             targetVelocity.y *= _maxSpeed / targetSpeed;
