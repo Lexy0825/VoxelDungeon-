@@ -5267,7 +5267,8 @@ struct Particle {
 };
 static Particle gParticles[MAX_PARTICLES]; // pool fisso, max 800 attive
 static int gParticleCursor = 0;
-static float gFrameMsAvg = 16.0f; // budget particelle adattivo            // prossimo slot da provare
+static float gFrameMsAvg = 16.0f; // budget particelle adattivo
+static bool gVfxInDungeon = false; // ambiente superficie vs dungeon            // prossimo slot da provare
 static Rng gVfxRng = { 1u };               // generatore deterministico VFX
 static float gAmbientTimer = 0.0f;         // accumulatore spawn ambientale
 
@@ -5325,10 +5326,10 @@ static void updateParticles(float dt, Vector3 playerPos, uint8_t playerBiome, bo
     float time = (float)GetTime();
     for(auto& d: gDmgNums) if(d.active){ d.life-=dt; d.pos.y+=0.22f*dt; if(d.life<=0)d.active=false; }
     // Meteo denso: pioggia/neve/polline attorno al player (tante particelle)
-    if(gEnv.weather==1) for(int i=0;i<7;i++)
+    if(!gVfxInDungeon&&gEnv.weather==1) for(int i=0;i<7;i++)
         spawnParticle(PART_RAIN,{playerPos.x+gVfxRng.range(-2.4f,2.4f),playerPos.y+gVfxRng.range(0.8f,1.6f),playerPos.z+gVfxRng.range(-2.4f,2.4f)},
                       {0,0,0},Color{150,190,240,255},0.008f,gVfxRng.range(0.5f,0.9f));
-    if(gEnv.weather==2) for(int i=0;i<4;i++)
+    if(!gVfxInDungeon&&gEnv.weather==2) for(int i=0;i<4;i++)
         spawnParticle(PART_SNOW,{playerPos.x+gVfxRng.range(-2.2f,2.2f),playerPos.y+gVfxRng.range(0.7f,1.5f),playerPos.z+gVfxRng.range(-2.2f,2.2f)},
                       {0,0,0},Color{245,248,255,255},0.010f,gVfxRng.range(2.0f,3.6f));
     float maxD2 = 26.0f * 26.0f;
@@ -5403,6 +5404,14 @@ static void updateParticles(float dt, Vector3 playerPos, uint8_t playerBiome, bo
         }
     }
     if (!ENABLE_VFX) return;
+    if(gVfxInDungeon){ // polvere/s scintille dungeon attorno al player
+        if(gVfxRng.f()<dt*14.0f) spawnParticle(PART_DUST,
+            {playerPos.x+gVfxRng.range(-0.7f,0.7f),playerPos.y+gVfxRng.range(0.02f,0.30f),playerPos.z+gVfxRng.range(-0.7f,0.7f)},
+            {0,0.015f,0},Color{220,205,180,255},0.007f,gVfxRng.range(1.2f,2.4f));
+        if(gVfxRng.f()<dt*5.0f) spawnParticle(PART_SPARK,
+            {playerPos.x+gVfxRng.range(-0.6f,0.6f),playerPos.y+gVfxRng.range(0.05f,0.28f),playerPos.z+gVfxRng.range(-0.6f,0.6f)},
+            {0,0.05f,0},Color{186,150,255,255},0.008f,gVfxRng.range(0.8f,1.6f));
+        return; }
     // Emettitori statici vicini al player (camino, cristalli, portale, lava, acqua)
     for (const StaticEmitter& em : staticEmitters) {
         float dx = em.pos.x - playerPos.x, dz = em.pos.z - playerPos.z;
@@ -10431,6 +10440,8 @@ int main(int argc, char** argv) {
                     if (IsKeyPressed(KEY_F)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_DOWN)) { loot.taken=true; dungeonLootCount++;
                         gGame.runGold+=60+gGame.dungeonLevel[gGame.currentKind]*15; gGame.runMaterials[gameRand()%6]+=2;
                         awardGearPiece((gGame.currentKind*6+dungeonLootCount)%30,gameRand()%7,true);
+                        burstParticles(player.position,Color{255,214,110,255},48,0.55f,0.012f,1.1f,PART_LOOT);
+                        ringParticles(player.position,Color{255,214,110,255},24,0.08f,0.011f);
                         if(dungeonLootCount>=2)gGame.objectiveDone=true;
                         printf("DUNGEON_LOOT count=%d\n", dungeonLootCount); fflush(stdout); }
                     break;
@@ -10915,11 +10926,12 @@ int main(int argc, char** argv) {
         }
 
         // Aggiorno le particelle VFX (pool fisso, nessuna allocazione per frame)
-        if (ENABLE_VFX && !inDungeon) {
+        if (ENABLE_VFX) {
+            gVfxInDungeon = inDungeon;
             int pcx = std::clamp((int)(player.position.x / CUBE_SIZE), 0, WORLD_X - 1);
             int pcz = std::clamp((int)(player.position.z / CUBE_SIZE), 0, WORLD_Z - 1);
-            uint8_t pBiome = biomeMap[mapIdx(pcx, pcz)];
-            bool onPath = pathMask[mapIdx(pcx, pcz)] > 0.5f;
+            uint8_t pBiome = inDungeon ? BIOME_PORTAL : biomeMap[mapIdx(pcx, pcz)];
+            bool onPath = !inDungeon && pathMask[mapIdx(pcx, pcz)] > 0.5f;
             bool moving = hypotf(player.velocity.x, player.velocity.y) > 0.4f;
             updateParticles(dt, player.position, pBiome, onPath, moving);
         }
