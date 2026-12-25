@@ -72,7 +72,7 @@ constexpr float TREE_DENSITY          = 1.0f;   // densita' alberi (0..1)
 constexpr float ROCK_DENSITY          = 1.0f;   // densita' massi e rocce
 constexpr float CRYSTAL_DENSITY       = 1.0f;   // densita' cristalli
 constexpr float LANTERN_SPACING       = 52.0f;  // distanza (celle) tra lanterne sul percorso
-constexpr int   MAX_STATIC_DECORATION_VOXELS = 450000; // budget voxel decorativi statici
+constexpr int   MAX_STATIC_DECORATION_VOXELS = 485000; // budget voxel decorativi statici
 constexpr int   SMALL_PROP_DIV        = 8;      // prop piccoli: micro-voxel 1/8 del terreno
 constexpr int   SMALL_PROP_LOD_DIV    = 4;      // LOD lontano prop piccoli: 1/4
 constexpr int   MAX_SMALL_PROP_INSTANCES = 6500; // budget istanze dettaglio contestuali
@@ -80,7 +80,7 @@ constexpr float SMALL_PROP_NEAR_DIST  = 1.38f;  // entro: mesh 1/8; oltre: LOD 1
 constexpr float SMALL_PROP_DRAW_DIST  = 2.30f;  // culling chunk prop piccoli/scatter
 constexpr int   MAX_PARTICLES         = 800;    // particelle dinamiche attive massime
 constexpr int   MAX_FAKE_LIGHTS       = 16;     // luci finte massime nello shader
-constexpr bool  ENABLE_VFX            = false; // particelle 2D: scintillio/confetti in movimento   // particelle e blob shadow attivi
+constexpr bool  ENABLE_VFX            = true; // particelle 2D: scintillio/confetti in movimento   // particelle e blob shadow attivi
 constexpr bool  ENABLE_DEBUG_ZONE_COLORS = false; // false = colori artistici, F1 per i colori tecnici
 
 // Parametri del personaggio e della camera
@@ -158,6 +158,19 @@ static std::vector<uint8_t> decoOccupancy;  // 1 = cella occupata da una decoraz
 static std::vector<uint8_t> decoBlocked;    // 1 = colonna bloccata da decorazione solida (BFS)
 static uint32_t gWorldSeed = 1u;            // seed della mappa corrente
 static bool gDebugZoneColors = ENABLE_DEBUG_ZONE_COLORS; // toggle F1: colori tecnici
+// Ambiente AAA: ciclo giorno/notte, meteo, stagioni, vento globale coerente.
+// F2 ora, F3 meteo, F4 stagione; --env preset per demo deterministiche.
+struct EnvState {
+    float dayT = 0.36f;      // 0 alba, 0.25 mezzogiorno, 0.5 tramonto, 0.75 mezzanotte
+    int weather = 0;         // 0 sereno, 1 pioggia, 2 neve, 3 nebbia/tempesta
+    int season = 1;          // 0 primavera, 1 estate, 2 autunno, 3 inverno
+    float windAngle = 0.7f;  // direzione vento unica (erba/alberi/stendardi/nuvole/particelle)
+    float windStrength = 1.0f;
+    bool preset = false;     // preset demo: ciclo fermo
+};
+static EnvState gEnv;
+static const char* envWeatherName(int w){ return w==1?"pioggia":(w==2?"neve":(w==3?"nebbia":"sereno")); }
+static const char* envSeasonName(int s){ return s==0?"primavera":(s==2?"autunno":(s==3?"inverno":"estate")); }
 
 // ----------------------------------------------------------------------------
 // Generatore pseudocasuale semplice e riproducibile (LCG)
@@ -2000,6 +2013,7 @@ static const char* dungeonKindName(int kind) {
         case 1: return "Isola forestale";
         case 2: return "Dungeon montano";
         case 3: return "Castello nel void";
+        case 4: return "Dungeon del Tempo";
         default: return "Dungeon sotterraneo";
     }
 }
@@ -3921,7 +3935,7 @@ static void generateScatter(uint32_t seed) {
                 float d = hypotf((float)x - c.x, (float)z - c.z);
                 if (d < c.r) ruinBoost = std::max(ruinBoost, 1.0f - d / c.r);
             }
-            if (top == SLOPE && clusterBoost > 0.05f) {
+            if (top == SLOPE && clusterBoost > 0.05f && true) {
                 chance = std::max(chance, 0.55f + clusterBoost * 0.45f);
                 if (pick < 0.55f) variant = 1;        // erba alta
                 else if (pick < 0.72f) variant = 4;   // felce
@@ -4476,11 +4490,11 @@ static bool findBiomeEntranceSite(Vector2 anchor, int kind, int& outX, int& outZ
     return bestScore < 1000000000;
 }
 static void placeBiomeDungeonEntrance(int cx, int cz, int baseY, int kind, uint32_t seed) {
-    uint8_t floorA = kind==1?GRASS:(kind==2?ROCK:STONE_WORN);
-    uint8_t floorB = kind==1?MOSS:(kind==2?STONE_WORN:STONE_BRICK);
+    uint8_t floorA = kind==1?GRASS:(kind==2?ROCK:(kind==4?SAND:STONE_WORN));
+    uint8_t floorB = kind==1?MOSS:(kind==2?STONE_WORN:(kind==4?TILE_LIGHT:STONE_BRICK));
     uint8_t pillar = kind==1?BARK:(kind==2?ROCK_DARK:STONE_BRICK);
-    uint8_t trim = kind==1?LEAVES_LIGHT:(kind==2?SNOW:CLOTH_BLUE);
-    uint8_t core = kind==1?MUSHROOM_GLOW:(kind==2?WINDOW_AMBER:WINDOW_CORE);
+    uint8_t trim = kind==1?LEAVES_LIGHT:(kind==2?SNOW:(kind==4?BRASS:CLOTH_BLUE));
+    uint8_t core = kind==1?MUSHROOM_GLOW:(kind==2?WINDOW_AMBER:(kind==4?CRYSTAL_PURPLE:WINDOW_CORE));
     // Piattaforma ellittica calpestabile, con bordo materiale del bioma.
     for (int dz = -8; dz <= 8; dz++) for (int dx = -12; dx <= 12; dx++) {
         float e = (dx/12.0f)*(dx/12.0f) + (dz/8.0f)*(dz/8.0f);
@@ -4499,6 +4513,7 @@ static void placeBiomeDungeonEntrance(int cx, int cz, int baseY, int kind, uint3
                     ((abs(dx)==4||y==11)?trim:pillar);
         if (kind==3 && abs(dx)<=1 && y>=4 && y<=8) m=PORTAL_CORE;
         if (kind==1 && abs(dx)<=1 && y>=4 && y<=8) m=CRYSTAL_CYAN;
+        if (kind==4 && abs(dx)<=1 && y>=4 && y<=8) m=PORTAL_CORE;
         decoSet(cx+dx, baseY+y, cz-3, m);
     }
     for (int side=-1;side<=1;side+=2) {
@@ -4559,6 +4574,8 @@ static void placeBiomeDungeonEntrances(uint32_t seed, Vector2 start) {
     if (findBiomeEntranceSite(mountainAnchor,2,x,z,base)) placeBiomeDungeonEntrance(x,z,base,2,seed+2001u);
     Vector2 celestialAnchor = gPortalSiteOk ? gPortalSite : start;
     if (findBiomeEntranceSite(celestialAnchor,3,x,z,base)) placeBiomeDungeonEntrance(x,z,base,3,seed+3001u);
+    Vector2 timeAnchor = gRuinClusters.empty() ? start : Vector2{gRuinClusters[0].x,gRuinClusters[0].z};
+    if (findBiomeEntranceSite(timeAnchor,4,x,z,base)) placeBiomeDungeonEntrance(x,z,base,4,seed+4001u);
 }
 
 // Cluster vegetazione alta fittissima v3: boschetti densi con alberi alti,
@@ -4685,6 +4702,219 @@ static void tryPlaceBridges(uint32_t seed, Rng& rng) {
 
 // Genera tutte le decorazioni della mappa: prima i landmark, poi le
 // decorazioni sparse, infine i dettagli nelle grotte.
+
+// ----------------------------------------------------------------------------
+// Grafica AAA: fiumi, landmark, villaggi per bioma, rovine uniche,
+// isole fluttuanti, nuvole volumetriche voxel, pozzanghere.
+// Tutto voxel, deterministico da seed, fuori dal percorso rosso.
+// ----------------------------------------------------------------------------
+static Vector2 gGiantTreeSpot{0,0}, gRiverSpot{0,0}, gIslandSpot{0,0};
+static int gIslandTopY = 96;
+static bool gGiantTreeOk=false, gRiverOk=false, gIslandOk=false;
+
+// Fiume vero: polilinea sinuosa da un lago verso il bordo, canale shallow
+// con sponde sabbia/muschio; salta il percorso rosso (ponti esistenti sopra).
+static void placeRiver(uint32_t seed, Rng& rng) {
+    if (gLakeSpots.empty()) return;
+    int totalPainted = 0;
+    for (int attempt = 0; attempt < 6 && !gRiverOk; attempt++) {
+    Vector2 a = gLakeSpots[(size_t)attempt % gLakeSpots.size()];
+    float ang = rng.range(0.0f, 6.2831853f);
+    Vector2 b = { a.x + cosf(ang) * 520.0f, a.y + sinf(ang) * 380.0f };
+    int painted = 0;
+    for (int i = 0; i <= 220; i++) {
+        float t = (float)i / 220.0f;
+        float sway = sinf(t * 9.0f + (float)(seed % 17)) * 46.0f * sinf(t * 3.14159f);
+        float px = a.x + (b.x - a.x) * t + cosf(ang + 1.5708f) * sway;
+        float pz = a.y + (b.y - a.y) * t + sinf(ang + 1.5708f) * sway;
+        int cx = (int)px, cz = (int)pz;
+        if (i > 70 && gRiverSpot.x == 0.0f && cx > 4 && cx < WORLD_X - 4 && cz > 4 && cz < WORLD_Z - 4 && shapeMask[mapIdx(cx,cz)] > 0.86f && terrainTopBlock(cx,cz) == SLOPE) { gRiverSpot = {(float)cx, (float)cz}; }
+        for (int dz = -4; dz <= 4; dz++) for (int dx = -4; dx <= 4; dx++) {
+            int x = cx + dx, z = cz + dz;
+            if (x < 2 || x >= WORLD_X - 2 || z < 2 || z >= WORLD_Z - 2) continue;
+            size_t idx = mapIdx(x, z);
+            if (shapeMask[idx] < 0.80f || pathMask[idx] > 0.01f || pathDistance[idx] < 26.0f) continue;
+            if (terrainTopBlock(x, z) != SLOPE || decoOccupancy[idx]) continue;
+            float d = hypotf((float)dx, (float)dz) + (hash3D(x, 1, z, seed + 31u) - 0.5f) * 1.4f;
+            int ty = heightMap[idx];
+            if (d <= 2.2f) {
+                if (decoSet(x, ty + 1, z, (hash3D(x, 2, z, seed) < 0.16f) ? WATER_FOAM : WATER)) painted++;
+                occMark(x, z, false);
+            } else if (d <= 3.6f && hash3D(x, 3, z, seed) < 0.55f) {
+                decoSet(x, ty + 1, z, (biomeMap[idx] == BIOME_FOREST) ? MOSS : SAND);
+                occMark(x, z, false);
+            }
+        }
+    }
+    totalPainted += painted;
+    gRiverOk = painted > 120 || totalPainted > 220;
+    printf("AAA_RIVER attempt=%d painted=%d ok=%d\n", attempt, painted, gRiverOk ? 1 : 0); fflush(stdout);
+    }
+    if (gRiverOk) decoStats.waterPools++;
+}
+
+// Albero gigante landmark: tronco a colonne, radici, chioma a blob, lanterne appese.
+static void placeGiantTree(int cx, int cz, int baseY, uint32_t seed) {
+    Rng rng = { seed ^ 0x61a77u };
+    for (int y = 1; y <= 34; y++) {
+        int r = (y < 6) ? 3 : ((y < 20) ? 2 : 1);
+        for (int dz = -r; dz <= r; dz++) for (int dx = -r; dx <= r; dx++)
+            if (dx * dx + dz * dz <= r * r + 1) decoSet(cx + dx, baseY + y, cz + dz, (hash3D(cx+dx,y,cz+dz,seed) < 0.3f) ? BARK : WOOD_DARK);
+    }
+    for (int i = 0; i < 7; i++) { // radici
+        float a = (float)i * 0.8976f;
+        decoLine(cx, baseY + 4, cz, cx + (int)roundf(cosf(a) * 10.0f), baseY + 1, cz + (int)roundf(sinf(a) * 10.0f), BARK);
+    }
+    for (int i = 0; i < 6; i++) { // rami principali
+        float a = (float)i * 1.0472f + rng.range(-0.2f, 0.2f);
+        int ex = cx + (int)roundf(cosf(a) * 15.0f), ez = cz + (int)roundf(sinf(a) * 15.0f);
+        decoLine(cx, baseY + 30, cz, ex, baseY + 38, ez, WOOD_DARK);
+        placeLeafBlob(ex, baseY + 41, ez, 8.5f, seed + (uint32_t)i * 13u, i == 2, baseY + 30, baseY + 50);
+        decoSet(ex, baseY + 34, ez, LANTERN);
+        addLight(Vector3{(ex + 0.5f) * CUBE_SIZE, (float)(baseY + 34) * CUBE_SIZE, (ez + 0.5f) * CUBE_SIZE},
+                 Color{255, 198, 110, 255}, 3.6f, 0.95f, LIGHT_LANTERN, rng.range(0, 6.28f), 0.0f);
+    }
+    placeLeafBlob(cx, baseY + 46, cz, 11.0f, seed + 99u, false, baseY + 34, baseY + 58);
+    placeLeafBlob(cx - 7, baseY + 42, cz + 5, 7.5f, seed + 7u, true, baseY + 34, baseY + 52);
+    circleOcc(cx, cz, 4, true);
+    treeSpots.push_back(TreeSpot{Vector2{(float)cx, (float)cz}, baseY + 34, 0});
+    gGiantTreeSpot = {(float)cx, (float)cz}; gGiantTreeOk = true;
+    decoStats.landmarks++; decoStats.trees++;
+}
+
+// Rovine uniche: 0 tempio, 1 cimitero, 2 osservatorio, 3 fortezza.
+static void placeUniqueRuin(int cx, int cz, int baseY, int kind, uint32_t seed) {
+    Rng rng = { seed ^ (uint32_t)(kind * 977 + 31) };
+    if (kind == 0) { // tempio: gradinata, colonne, frontone rotto, altare cristallo
+        for (int s = 0; s < 3; s++) decoBox(cx - 10 + s, baseY + 1 + s, cz - 8 + s, cx + 10 - s, baseY + 1 + s, cz + 8 - s, STONE_WORN);
+        for (int dz = -6; dz <= 6; dz += 6) for (int dx = -8; dx <= 8; dx += 4) {
+            int h = 8 + (int)rng.range(0, 5);
+            decoBox(cx + dx, baseY + 4, cz + dz, cx + dx + 1, baseY + 4 + h, cz + dz + 1, STONE_LIGHT);
+            decoBox(cx + dx - 1, baseY + 3, cz + dz - 1, cx + dx + 2, baseY + 3, cz + dz + 2, MORTAR);
+        }
+        decoBox(cx - 9, baseY + 15, cz - 7, cx + 2, baseY + 16, cz - 5, TILE_DARK);
+        placeCrystalCluster(cx, cz, seed, true, 1.1f, true);
+    } else if (kind == 1) { // cimitero: lapidi storte, cancello, lanterne, albero rosa
+        for (int i = 0; i < 16; i++) {
+            int x = cx + (int)rng.range(-9, 9), z = cz + (int)rng.range(-7, 7);
+            int h = 2 + (int)rng.range(0, 3);
+            decoBox(x, baseY + 1, z, x + 1, baseY + h, z, (i % 3) ? STONE_WORN : MORTAR);
+            if (i % 4 == 0) decoSet(x, baseY + 1, z + 1, FLOWER_PURPLE);
+        }
+        placeFenceLine(cx - 10, cz - 8, cx + 10, cz - 8, seed);
+        placeFenceLine(cx - 10, cz + 8, cx - 2, cz + 8, seed);
+        placeFenceLine(cx + 2, cz + 8, cx + 10, cz + 8, seed);
+        placeTorchPost(cx - 2, cz + 8, baseY, true);
+        placeTorchPost(cx + 2, cz + 8, baseY, true);
+        placeOakTree(cx + 7, cz - 5, baseY, 15, true, false, seed);
+    } else if (kind == 2) { // osservatorio: torre, cupola, telescopio ottone, cristallo
+        for (int y = 1; y <= 20; y++)
+            for (int dz = -4; dz <= 4; dz++) for (int dx = -4; dx <= 4; dx++) {
+                float d = hypotf((float)dx, (float)dz);
+                if (d > 4.2f || d < 3.0f) continue;
+                if (dz == 4 && dx == 0 && y <= 5) continue;
+                decoSet(cx + dx, baseY + y, cz + dz, (y % 6 == 0) ? STONE_LIGHT : STONE_BRICK);
+            }
+        for (int s = 0; s <= 4; s++)
+            for (int dz = -4 + s; dz <= 4 - s; dz++) for (int dx = -4 + s; dx <= 4 - s; dx++)
+                if (hypotf((float)dx, (float)dz) <= 4.4f - s) decoSet(cx + dx, baseY + 21 + s, cz + dz, CLOTH_BLUE);
+        decoLine(cx, baseY + 23, cz, cx + 7, baseY + 28, cz - 5, BRASS);
+        decoSet(cx, baseY + 26, cz, CRYSTAL_CYAN);
+        addLight(Vector3{(cx + 0.5f) * CUBE_SIZE, (float)(baseY + 26) * CUBE_SIZE, (cz + 0.5f) * CUBE_SIZE},
+                 Color{110, 220, 240, 255}, 4.0f, 1.0f, LIGHT_CRYSTAL_CYAN, 0.5f, 0.0f);
+    } else { // fortezza: mura merlate, due torri, porta, stendardi
+        for (int y = 1; y <= 9; y++)
+            for (int dz = -9; dz <= 9; dz++) for (int dx = -11; dx <= 11; dx++) {
+                if (abs(dx) != 11 && abs(dz) != 9) continue;
+                if (dz == 9 && abs(dx) <= 2 && y <= 6) continue;
+                decoSet(cx + dx, baseY + y, cz + dz, (hash3D(cx+dx,y,cz+dz,seed) < 0.25f) ? STONE_WORN : STONE_BRICK);
+            }
+        for (int dz = -9; dz <= 9; dz += 2) { decoSet(cx - 11, baseY + 10, cz + dz, STONE_LIGHT); decoSet(cx + 11, baseY + 10, cz + dz, STONE_LIGHT); }
+        for (int dx = -11; dx <= 11; dx += 2) { decoSet(cx + dx, baseY + 10, cz - 9, STONE_LIGHT); decoSet(cx + dx, baseY + 10, cz + 9, STONE_LIGHT); }
+        for (int s = -1; s <= 1; s += 2) {
+            decoBox(cx + s * 11 - 2, baseY + 1, cz - 11, cx + s * 11 + 2, baseY + 15, cz - 7, STONE_BRICK);
+            decoBox(cx + s * 11 - 3, baseY + 16, cz - 12, cx + s * 11 + 3, baseY + 16, cz - 6, ROOF_DARK);
+            decoSet(cx + s * 11, baseY + 18, cz - 9, BANNER_PURPLE);
+            decoSet(cx + s * 11, baseY + 17, cz - 9, BANNER_GOLD);
+        }
+        placeTorchPost(cx - 3, cz + 10, baseY, true);
+        placeTorchPost(cx + 3, cz + 10, baseY, true);
+    }
+    circleOcc(cx, cz, 11, false);
+    decoStats.ruins++; decoStats.landmarks++;
+}
+
+// Isola fluttuante piccola sopra il void vicino al bordo: cono rovescio,
+// prato, albero/cristallo, cascata, cassa segreto.
+static void placeFloatingIsland(int cx, int cz, int topY, uint32_t seed) {
+    Rng rng = { seed ^ 0x151a9du };
+    int R = 7 + (int)rng.range(0, 3);
+    for (int y = 0; y <= 12; y++) {
+        float r = (float)R * (1.0f - (float)y / 15.0f);
+        for (int dz = -R; dz <= R; dz++) for (int dx = -R; dx <= R; dx++) {
+            float d = hypotf((float)dx, (float)dz) + (hash3D(cx+dx, y, cz+dz, seed) - 0.5f) * 1.6f;
+            if (d > r) continue;
+            uint8_t id = (y == 0) ? GRASS : ((y <= 2) ? ((hash3D(cx+dx,y,cz+dz,seed+3u) < 0.4f) ? MOSS : CLIFF) : ((y % 3 == 0) ? ROCK_DARK : ROCK));
+            decoSet(cx + dx, topY - y, cz + dz, id);
+        }
+    }
+    placeOakTree(cx - 3, cz - 2, topY, 14, rng.f() < 0.4f, false, seed);
+    placeCrystalCluster(cx + 4, cz + 3, seed, true, 0.9f, true);
+    decoBox(cx + 2, topY + 1, cz - 4, cx + 3, topY + 2, cz - 3, WOOD);
+    decoSet(cx + 2, topY + 3, cz - 4, BRASS);
+    for (int y = 1; y <= 16; y++) decoSet(cx + R - 1, topY - y, cz + 2, WATERFALL);
+    gIslandSpot = {(float)cx, (float)cz}; gIslandTopY = topY; gIslandOk = true;
+    decoStats.landmarks++;
+}
+
+// Nuvole volumetriche voxel in superficie: lastre squadrate corpose a
+// piu' altezze, lontane dallo spawn, stile Minecraft.
+static void placeSurfaceClouds(uint32_t seed, Vector2 start) {
+    Rng rng = { seed ^ 0xc10d5u };
+    int placed = 0;
+    for (int i = 0; i < 15; i++) {
+        int cx = (int)rng.range(80.0f, (float)WORLD_X - 80.0f);
+        int cz = (int)rng.range(80.0f, (float)WORLD_Z - 80.0f);
+        if (hypotf((float)cx - start.x, (float)cz - start.y) < 150.0f) continue;
+        int cy = 138 + (int)rng.range(0, 26);
+        int w = 13 + (int)rng.range(0, 16), d = 8 + (int)rng.range(0, 10);
+        for (int y = 0; y <= 1; y++)
+            for (int dz = -d; dz <= d; dz++) for (int dx = -w; dx <= w; dx++) {
+                float e = (float)(dx * dx) / (float)(w * w) + (float)(dz * dz) / (float)(d * d);
+                float wob = (hash3D(cx + dx / 4, y, cz + dz / 4, seed + 5u) - 0.5f) * 0.55f;
+                if (e + wob > 1.0f - (float)y * 0.30f) continue;
+                decoSet(cx + dx, cy + y, cz + dz, (y == 1 || hash3D(cx+dx,y,cz+dz,seed) < 0.25f) ? CLOUD : CLOUD_SOFT);
+            }
+        placed++;
+    }
+    printf("AAA_CLOUDS clusters=%d\n", placed); fflush(stdout);
+}
+
+// Pozzanghere e dettagli bagnati in prato/foresta.
+static void placePuddles(uint32_t seed, Rng& rng) {
+    int placed = 0;
+    for (int i = 0; i < 900 && placed < 26; i++) {
+        int x = (int)rng.range(50.0f, (float)WORLD_X - 50.0f);
+        int z = (int)rng.range(50.0f, (float)WORLD_Z - 50.0f);
+        size_t idx = mapIdx(x, z);
+        uint8_t b = biomeMap[idx];
+        if (b != BIOME_MEADOW && b != BIOME_FOREST) continue;
+        if (shapeMask[idx] < 0.86f || pathMask[idx] > 0.01f || decoOccupancy[idx]) continue;
+        if (terrainTopBlock(x, z) != SLOPE) continue;
+        int ty = heightMap[idx], r = 2 + (int)rng.range(0, 3);
+        for (int dz = -r; dz <= r; dz++) for (int dx = -r; dx <= r; dx++) {
+            if (dx * dx + dz * dz > r * r) continue;
+            int tx = x + dx, tz = z + dz;
+            if (terrainTopBlock(tx, tz) != SLOPE || decoOccupancy[mapIdx(tx, tz)]) continue;
+            if (abs(heightMap[mapIdx(tx, tz)] - ty) > 1) continue;
+            decoSet(tx, heightMap[mapIdx(tx, tz)] + 1, tz, WATER);
+            occMark(tx, tz, false);
+        }
+        placed++;
+    }
+    printf("AAA_PUDDLES %d\n", placed); fflush(stdout);
+}
+
 static void generateDecorations(uint32_t seed, Vector2 start) {
     decoStats = DecoStats{};
     lightSources.clear();
@@ -4699,6 +4929,7 @@ static void generateDecorations(uint32_t seed, Vector2 start) {
     gHutSpotOk=gStallSpotOk=gWellSpotOk=gTentSpotOk=false;
     gOvenSpotOk=gStatueSpotOk=gArchSpotOk=gAltarSpotOk=gMineSpotOk=false;
     gGardenSpotOk=gDetailVillageSpotOk=false;
+    gGiantTreeOk=gRiverOk=gIslandOk=false; gRiverSpot={0,0};
     decoOccupancy.assign((size_t)WORLD_X * WORLD_Z, 0);
     decoBlocked.assign((size_t)WORLD_X * WORLD_Z, 0);
     Rng rng = { seed ? (seed ^ 0xdec0421u) : 53u };
@@ -4759,6 +4990,12 @@ static void generateDecorations(uint32_t seed, Vector2 start) {
     // 2) SANTUARIO DEL PORTALE e ALTARE DI CRISTALLO
     if (gPortalSiteOk) {
         int pSX = (int)gPortalSite.x, pSZ = (int)gPortalSite.y, minT = 0, maxT = 0;
+        if (!greenSiteCheck(pSX, pSZ, 17, 22, minT, maxT)) {
+            for (int dz = -18; dz <= 18; dz++) for (int dx = -18; dx <= 18; dx++) {
+                int tx = pSX + dx, tz = pSZ + dz;
+                if (tx >= 0 && tx < WORLD_X && tz >= 0 && tz < WORLD_Z) decoOccupancy[mapIdx(tx,tz)] = 0;
+            }
+        }
         if (greenSiteCheck(pSX, pSZ, 17, 22, minT, maxT)) placePortalShrine(pSX, pSZ, maxT, seed);
         int aX = 0, aZ = 0, aBase = 0;
         bool altarOk = findStructureSite(rng, 11, 22, BIOME_PORTAL, gPortalSite, 34.0f, 62.0f,
@@ -4802,8 +5039,41 @@ static void generateDecorations(uint32_t seed, Vector2 start) {
         if (lakeOk) placeWaterPool(wX, wZ, lakeR, seed + (uint32_t)i * 31u);
     }
     placeWaterfalls(seed);
+    placeRiver(seed, rng); // fiume dal lago, ponti sopra dove serve
     // 5b) PONTI v3: solo attraversamenti veri acqua/void tra due sponde
     tryPlaceBridges(seed, rng);
+    // 5c) AAA senza biomi: albero gigante, rovine uniche, isole, nuvole, pozzanghere
+    {
+        int ax=0,az=0,ab=0;
+        if (findStructureSite(rng,16,18,BIOME_FOREST,Vector2{0,0},-1.f,0.f,start,150.f,ax,az,ab) ||
+            findStructureSite(rng,16,18,BIOME_MEADOW,start,180.f,520.f,start,160.f,ax,az,ab))
+            placeGiantTree(ax,az,ab,seed);
+        const BiomeId ruinBiomes[4] = {BIOME_PORTAL, BIOME_FOREST, BIOME_CRYSTAL, BIOME_MEADOW};
+        for (int i=0;i<4;i++) {
+            if (findStructureSite(rng,13,16,ruinBiomes[i],Vector2{0,0},-1.f,0.f,start,170.f,ax,az,ab) ||
+                findStructureSite(rng,13,16,BIOME_MEADOW,start,220.f,620.f,start,190.f,ax,az,ab))
+                placeUniqueRuin(ax,az,ab,i,seed+(uint32_t)i*101u);
+        }
+        // isole fluttuanti sul bordo void
+        int islands=0;
+        for (int att=0; att<6000 && islands<5; att++) {
+            int x=(int)rng.range(70.f,(float)WORLD_X-70.f), z=(int)rng.range(70.f,(float)WORLD_Z-70.f);
+            if (shapeMask[mapIdx(x,z)] > 0.02f) continue;
+            bool nearLand=false;
+            for (int d=18; d<=46 && !nearLand; d+=7) {
+                if (x-d>=0 && shapeMask[mapIdx(x-d,z)]>0.6f) nearLand=true;
+                if (x+d<WORLD_X && shapeMask[mapIdx(x+d,z)]>0.6f) nearLand=true;
+                if (z-d>=0 && shapeMask[mapIdx(x,z-d)]>0.6f) nearLand=true;
+                if (z+d<WORLD_Z && shapeMask[mapIdx(x,z+d)]>0.6f) nearLand=true;
+            }
+            if (!nearLand) continue;
+            placeFloatingIsland(x,z,86+(int)rng.range(0,22),seed+(uint32_t)islands*31u);
+            islands++;
+        }
+        printf("AAA_ISLANDS %d giant=%d\n", islands, gGiantTreeOk?1:0); fflush(stdout);
+        placeSurfaceClouds(seed, start);
+        placePuddles(seed, rng);
+    }
 
     // 6) DETTAGLI NELLE GROTTE (lava, stalagmiti, cristalli, funghi)
     for (const MountainCave& cave : mountainCaves) placeCaveDetails(cave, seed);
@@ -4976,6 +5246,8 @@ static void writeWorldReport(uint32_t seed) {
     emit("voxel decorativi statici: %d / %d\n", decoStats.voxels, MAX_STATIC_DECORATION_VOXELS);
     emit("prop piccoli 1/8 contestuali: %d (budget %d), scatter 1/8: %d, ancore dettaglio: %d\n", decoStats.smallProps18, MAX_SMALL_PROP_INSTANCES, (int)gScatter.size(), (int)gDetailAnchors.size());
     emit("luci finte: %d (max %d nello shader)  particelle max: %d\n", (int)lightSources.size(), MAX_FAKE_LIGHTS, MAX_PARTICLES);
+    { long bc[4]={0}; for (uint8_t b: biomeMap) if (b<4) bc[b]++;
+      emit("zone superficie celle: meadow=%ld forest=%ld crystal=%ld portal=%ld\n", bc[0],bc[1],bc[2],bc[3]); }
     emit("ingressi dungeon istanziati: %d\n", (int)gDungeonEntrances.size());
     for (int k=0;k<4;k++){int n=0;for(auto&e:gDungeonEntrances)if(e.kind==k)n++;
         emit("ingresso dungeon %s: %d\n", dungeonKindName(k), n);}
@@ -5040,7 +5312,7 @@ static void updateParticles(float dt, Vector3 playerPos, uint8_t playerBiome, bo
                 p.alpha = (0.45f + 0.55f * fabsf(sinf(time * 2.6f + p.seed))) * fade;
                 break;
             case PART_LEAF: // foglia che cade ondeggiando
-                p.pos.y -= 0.30f * dt;
+                p.pos.y -= 0.16f * dt; p.pos.x += cosf(gEnv.windAngle) * 0.05f * gEnv.windStrength * dt; p.pos.z += sinf(gEnv.windAngle) * 0.05f * gEnv.windStrength * dt;
                 p.pos.x += sinf(time * 2.2f + p.seed) * 0.22f * dt;
                 p.pos.z += cosf(time * 1.8f + p.seed) * 0.18f * dt;
                 p.alpha = fade;
@@ -5084,7 +5356,7 @@ static void updateParticles(float dt, Vector3 playerPos, uint8_t playerBiome, bo
     for (const StaticEmitter& em : staticEmitters) {
         float dx = em.pos.x - playerPos.x, dz = em.pos.z - playerPos.z;
         if (dx * dx + dz * dz > 14.0f * 14.0f) continue;
-        if (gVfxRng.f() > dt * 3.5f) continue; // probabilita' proporzionale a dt
+        if (gVfxRng.f() > dt * 1.4f) continue; // probabilita' proporzionale a dt
         Vector3 ppos = em.pos;
         if (em.kind == PART_SMOKE) {
             spawnParticle(PART_SMOKE, ppos, Vector3{ gVfxRng.range(-0.08f, 0.08f), 0.0f, gVfxRng.range(-0.08f, 0.08f) },
@@ -5112,7 +5384,7 @@ static void updateParticles(float dt, Vector3 playerPos, uint8_t playerBiome, bo
     gAmbientTimer += dt;
     if (gAmbientTimer < 0.08f) return;
     gAmbientTimer = 0.0f;
-    if ((playerBiome == BIOME_MEADOW || playerBiome == BIOME_FOREST) && gVfxRng.f() < 0.75f) {
+    if ((playerBiome == BIOME_MEADOW || playerBiome == BIOME_FOREST || playerBiome == BIOME_PORTAL) && gVfxRng.f() < 0.42f) {
         float a = gVfxRng.range(0.0f, 6.2831853f), r = gVfxRng.range(0.8f, 2.6f);
         Vector3 p = { playerPos.x + cosf(a) * r, playerPos.y + gVfxRng.range(0.18f, 0.9f), playerPos.z + sinf(a) * r };
         spawnParticle(PART_FIREFLY, p, Vector3{ gVfxRng.range(-0.08f, 0.08f), gVfxRng.range(0.02f, 0.08f), gVfxRng.range(-0.08f, 0.08f) },
@@ -5755,10 +6027,10 @@ static void buildChunkMesh(int cx, int cz) {
 // lo stesso sistema con seed derivato: layout deterministico, collisioni
 // proprie, camera cutaway e ritorno esatto al punto di ingresso.
 // ----------------------------------------------------------------------------
-constexpr int DUN_X = 240, DUN_Y = 36, DUN_Z = 198; // mappa articolata allargata (tutti i biomi)
+constexpr int DUN_X = 320, DUN_Y = 36, DUN_Z = 264; // dungeon larghi casuali (tutti i biomi)
 static std::vector<uint8_t> gDunGrid, gDunCarved, gDunBlocked;
 static std::vector<LightSource> gDunLights;
-struct DunRoom { int x, z, w, d; const char* name; int role; int degree; int depth; int shape; int variant; };
+struct DunRoom { int x, z, w, d; const char* name; int role; int degree; int depth; int shape; int variant; int event; };
 static std::vector<DunRoom> gDunRooms;
 struct DunEdge { int a, b, width; bool horizFirst; bool loop; };
 static std::vector<DunEdge> gDunEdges;
@@ -5788,6 +6060,7 @@ static void dunCarveRect(int x,int z,int w,int d,uint32_t seed){
         uint8_t fm = gDunKind==1 ? (h<0.42f?GRASS:(h<0.72f?MOSS:PATH_DIRT)) :
                      gDunKind==2 ? (h<0.18f?SNOW:(h<0.58f?ROCK:STONE_WORN)) :
                      gDunKind==3 ? (h<0.48f?STONE_WORN:(h<0.80f?STONE_BRICK:ROCK_DARK)) :
+                     gDunKind==4 ? (h<0.34f?SAND:(h<0.68f?TILE_LIGHT:(h<0.88f?STONE_WORN:BRASS))) :
                      (h<0.16f?MOSS:(h<0.55f?STONE_WORN:STONE_LIGHT));
         dunSet(xx,0,zz,fm);
         if((xx%8==0||zz%8==0)&&h<0.7f) dunSet(xx,0,zz,gDunKind==1?PATH_STONE:(gDunKind==3?ROCK_DARK:MORTAR));
@@ -5865,28 +6138,28 @@ static void generateDungeon(uint32_t seed, int kind=0){
     auto rndi=[&](int lo,int hi){ return lo + (int)(rnd()*(float)(hi-lo+1)); };
     // Mappa larga e vuota: stanze lontane, gap grandi (void tra isole),
     // dimensioni/aspetti molto vari, forme L/T/croce. Niente griglia.
-    const int targetRooms = (kind==1||kind==3) ? rndi(12,14) : rndi(13,15);
-    for(int attempt=0; attempt<16000 && (int)gDunRooms.size()<targetRooms; attempt++){
-        float relax = attempt>11000 ? 0.45f : (attempt>6500 ? 0.7f : 1.0f);
+    const int targetRooms = (kind==1||kind==3) ? rndi(15,18) : rndi(16,19);
+    for(int attempt=0; attempt<28000 && (int)gDunRooms.size()<targetRooms; attempt++){
+        float relax = attempt>20000 ? 0.42f : (attempt>12000 ? 0.68f : 1.0f);
         int w,d; float aspect=rnd();
-        if(aspect<0.16f){ w=rndi(28,40); d=rndi(10,15); }        // sala lunga
-        else if(aspect<0.32f){ w=rndi(10,15); d=rndi(26,38); }   // sala verticale
-        else if(aspect<0.55f){ w=rndi(11,17); d=rndi(10,16); }   // piccola
-        else if(aspect<0.85f){ w=rndi(16,25); d=rndi(14,23); }   // media
-        else { w=rndi(24,34); d=rndi(20,29); }                   // grande
+        if(aspect<0.16f){ w=rndi(34,50); d=rndi(11,17); }        // sala lunga
+        else if(aspect<0.32f){ w=rndi(11,17); d=rndi(32,48); }   // sala verticale
+        else if(aspect<0.55f){ w=rndi(12,20); d=rndi(11,19); }   // piccola
+        else if(aspect<0.85f){ w=rndi(19,31); d=rndi(16,28); }   // media
+        else { w=rndi(29,42); d=rndi(24,36); }                   // grande
         int x = rndi(5, DUN_X-6-w);
         int z = rndi(5, DUN_Z-6-d);
-        int gap = (int)(rndi(15,23)*relax);
+        int gap = (int)(rndi(20,31)*relax);
         bool ok=true;
         for(auto&r:gDunRooms){
             if(x-gap < r.x+r.w && x+w+gap > r.x && z-gap < r.z+r.d && z+d+gap > r.z) ok=false;
             int dcx=(x+w/2)-(r.x+r.w/2), dcz=(z+d/2)-(r.z+r.d/2);
-            if(dcx*dcx+dcz*dcz < (int)(44*relax)*(int)(44*relax)) ok=false;
+            if(dcx*dcx+dcz*dcz < (int)(58*relax)*(int)(58*relax)) ok=false;
         }
         if(ok){
             float sh=rnd(); int shape = sh<0.34f?0:(sh<0.62f?1:(sh<0.86f?2:3));
             if(w<15||d<13) shape = (sh<0.6f?0:1); // piccole: niente T/croce strozzate
-            gDunRooms.push_back(DunRoom{x,z,w,d,"Stanza",0,0,0,shape,rndi(0,3)});
+            gDunRooms.push_back(DunRoom{x,z,w,d,"Stanza",0,0,0,shape,rndi(0,3),0});
         }
     }
     const int nR=(int)gDunRooms.size();
@@ -5952,16 +6225,16 @@ static void generateDungeon(uint32_t seed, int kind=0){
     auto corridorPath=[&](int a,int b,bool horizFirst,int width=6){
         auto A=center(a),B=center(b);
         int manhattan=abs(A.first-B.first)+abs(A.second-B.second);
-        if(manhattan<58) return corridorPathDirect(A.first,A.second,B.first,B.second,a,b,horizFirst,width);
-        int nWp = manhattan>124?2:1;
+        if(manhattan<72) return corridorPathDirect(A.first,A.second,B.first,B.second,a,b,horizFirst,width);
+        int nWp = manhattan>154?2:1;
         std::vector<std::pair<int,int>> pts; pts.push_back(A);
         for(int i=1;i<=nWp;i++){
             float t=(float)i/(float)(nWp+1);
             int mx=(int)(A.first+(B.first-A.first)*t);
             int mz=(int)(A.second+(B.second-A.second)*t);
             float h=hash3D(a*7+i,b*13-i,29,seed);
-            int off=(int)((h-0.5f)*2.0f*26.0f);
-            if(abs(off)<14) off=(off<0?-1:1)*rndi(14,24);
+            int off=(int)((h-0.5f)*2.0f*36.0f);
+            if(abs(off)<18) off=(off<0?-1:1)*rndi(18,32);
             bool horizMain=abs(B.first-A.first)>=abs(B.second-A.second);
             int wx=horizMain?mx:mx+off, wz=horizMain?mz+off:mz;
             wx=std::max(8,std::min(DUN_X-9,wx)); wz=std::max(8,std::min(DUN_Z-9,wz));
@@ -6021,15 +6294,15 @@ static void generateDungeon(uint32_t seed, int kind=0){
         float sc=(degree(i)==1?100.0f:0.0f)+(float)depth[i]*7.0f+(float)sqrtf(dist2(i,spawnRoom))*0.22f;
         if(sc>treasureScore){treasureScore=sc;treasureRoom=i;} }
     // Loop extra: scorciatoie tra stanze vicine non gia' collegate.
-    int loopsWanted=rndi(3,4), loopsAdded=0;
+    int loopsWanted=rndi(4,6), loopsAdded=0;
     std::vector<std::pair<float,std::pair<int,int>>> cand;
     for(int a=0;a<nR;a++) for(int b=a+1;b<nR;b++){
         bool linked=false; for(auto&e:gDunEdges) if((e.a==a&&e.b==b)||(e.a==b&&e.b==a)) linked=true;
-        if(!linked&&a!=treasureRoom&&b!=treasureRoom) cand.push_back({fabsf(sqrtf(dist2(a,b))-68.0f),{a,b}});
+        if(!linked&&a!=treasureRoom&&b!=treasureRoom) cand.push_back({fabsf(sqrtf(dist2(a,b))-88.0f),{a,b}});
     }
     std::sort(cand.begin(),cand.end());
     for(auto&cd:cand){ if(loopsAdded>=loopsWanted) break; int a=cd.second.first,b=cd.second.second;
-        if(cd.first>52.0f) continue;
+        if(cd.first>70.0f) continue;
         if(degree(a)>=4||degree(b)>=4) continue;
         bool hf=hash3D(a,b,13,seed)<0.5f;
         if(pathHitsRoom(corridorPath(a,b,hf),a,b)){ hf=!hf;
@@ -6051,18 +6324,26 @@ static void generateDungeon(uint32_t seed, int kind=0){
         gDunRooms[i].degree=degree(i);
         gDunRooms[i].role = i==spawnRoom?1:(i==altarRoom?2:(i==treasureRoom?3:(i==poolRoom?4:(degree(i)==1?5:0))));
     }
+    // Eventi casuali da seed: ogni dungeon cambia contenuto, non solo forma.
+    // 1 santuario, 2 imboscata, 3 mercante, 4 trappole, 5 segreto, 6 elite.
+    for(int i=0;i<nR;i++){
+        if(gDunRooms[i].role!=0 && gDunRooms[i].role!=5){ gDunRooms[i].event=0; continue; }
+        float ev=hash3D(i,41,kind,seed);
+        gDunRooms[i].event = ev<0.30f?0:(ev<0.46f?1:(ev<0.60f?2:(ev<0.72f?3:(ev<0.84f?4:(ev<0.94f?5:6)))));
+    }
     // Stanze speciali rettangolari: portale, altare, porta tesoro puliti.
     gDunRooms[spawnRoom].shape=0; gDunRooms[altarRoom].shape=0; gDunRooms[treasureRoom].shape=0; gDunRooms[poolRoom].shape=0;
-    static const char* names0[]={"Ingresso","Caverna cristalli","Sala lava","Cisterna","Altare","Tesoro","Cunicolo","Galleria","Antro","Camera buia","Vicolo cieco","Cripta"};
-    static const char* names1[]={"Radura","Bosco funghi","Stagno","Cascata","Albero antico","Tesoro","Sentiero","Claro","Sottobosco","Grotta verde","Vicolo cieco","Serra"};
-    static const char* names2[]={"Ingresso","Vetta","Forgia","Lago ghiacciato","Altare roccia","Tesoro","Cunicolo","Galleria","Miniera","Camera fredda","Vicolo cieco","Fucina"};
-    static const char* names3[]={"Atrio Sky Citadel","Torri blu","Piazza cristallo","Grand Hall","Ponte e trono","Tesoro","Loggia","Galleria","Corte","Camera alta","Vicolo cieco","Cappella"};
-    const char** names = kind==1?names1:(kind==2?names2:(kind==3?names3:names0));
+    static const char* names0[]={"Ingresso","Caverna cristalli","Sala lava","Cisterna","Altare","Tesoro","Cunicolo","Galleria","Antro","Camera buia","Vicolo cieco","Cripta","Sala segreta","Santuario","Mercato buio","Arena","Osservatorio","Deposito"};
+    static const char* names1[]={"Radura","Bosco funghi","Stagno","Cascata","Albero antico","Tesoro","Sentiero","Claro","Sottobosco","Grotta verde","Vicolo cieco","Serra","Radura segreta","Santuario","Mercato verde","Arena","Albero madre","Deposito"};
+    static const char* names2[]={"Ingresso","Vetta","Forgia","Lago ghiacciato","Altare roccia","Tesoro","Cunicolo","Galleria","Miniera","Camera fredda","Vicolo cieco","Fucina","Vena segreta","Santuario","Mercato roccia","Arena","Belvedere","Deposito"};
+    static const char* names3[]={"Atrio Sky Citadel","Torri blu","Piazza cristallo","Grand Hall","Ponte e trono","Tesoro","Loggia","Galleria","Corte","Camera alta","Vicolo cieco","Cappella","Loggia segreta","Santuario","Mercato celeste","Arena","Osservatorio","Deposito"};
+    static const char* names4[]={"Soglia","Clessidra","Sala echi","Specchio ore","Altare Tempo","Tesoro","Corridoio loop","Galleria antica","Camera sospesa","Relitto futuro","Vicolo cieco","Cripta sabbia","Stanza segreta","Santuario","Mercato relitti","Arena","Osservatorio","Deposito"};
+    const char** names = kind==1?names1:(kind==2?names2:(kind==3?names3:(kind==4?names4:names0)));
     int nameIdx=6;
     for(int i=0;i<nR;i++){
         int role=gDunRooms[i].role;
         gDunRooms[i].name = role==1?names[0]:(role==2?names[4]:(role==3?names[5]:
-                            (role==4?names[2]:(role==5?names[10]:names[std::min(nameIdx++,11)]))));
+                            (role==4?names[2]:(role==5?names[10]:names[std::min(nameIdx++,17)]))));
     }
     // Scavo stanze e corridoi.
     for(auto&r:gDunRooms) dunCarveRoom(r,seed);
@@ -6254,6 +6535,26 @@ static void generateDungeon(uint32_t seed, int kind=0){
         if(freeCell(x,z)&&clearOf(x,z,6)){ dunBox(x,1,z,x+2,3,z+2,WOOD);
             for(int dz=0;dz<=2;dz++)for(int dx=0;dx<=2;dx++) gDunBlocked[dunMapIdx(x+dx,z+dz)]=1; } }
 
+    // Dressing eventi casuali (placeholder gameplay leggibili in mappa).
+    for(int i=0;i<nR;i++){
+        int ev=gDunRooms[i].event; if(ev==0) continue;
+        auto c=center(i); int x=c.first, z=c.second;
+        if(!freeCell(x,z)||!clearOf(x,z,7)) continue;
+        if(ev==1){ dunCrystal(x,z,false,6); }
+        else if(ev==2){ dunBox(x-2,1,z-1,x+2,2,z+1,WOOD_DARK); dunSet(x,3,z,EMBER);
+            for(int dz=-1;dz<=1;dz++)for(int dx=-2;dx<=2;dx++) gDunBlocked[dunMapIdx(x+dx,z+dz)]=1;
+            dunLight(x,5,z,Color{255,92,64,255},5.0f,1.15f,LIGHT_LANTERN); }
+        else if(ev==3){ dunBox(x-3,1,z,x+3,2,z+2,WOOD); dunBox(x-3,6,z,x+3,6,z+2,kind==3?BANNER_PURPLE:CLOTH_BLUE);
+            for(int dz=0;dz<=2;dz++)for(int dx=-3;dx<=3;dx++) gDunBlocked[dunMapIdx(x+dx,z+dz)]=1;
+            dunLight(x,5,z+1,Color{255,214,140,255},5.2f,1.15f,LIGHT_WINDOW); }
+        else if(ev==4){ for(int dz=-3;dz<=3;dz+=2)for(int dx=-3;dx<=3;dx+=2)
+                if(freeCell(x+dx,z+dz)) dunSet(x+dx,1,z+dz,((dx+dz)%4==0)?EMBER:IRON);
+            dunLight(x,4,z,Color{255,120,70,255},4.6f,0.9f,LIGHT_LAVA); }
+        else if(ev==5){ dunCrystal(x,z,true,5); }
+        else if(ev==6){ dunBox(x-1,1,z-1,x+1,9,z+1,ROCK_DARK); dunSet(x,10,z,CRYSTAL_PURPLE);
+            for(int dz=-1;dz<=1;dz++)for(int dx=-1;dx<=1;dx++) gDunBlocked[dunMapIdx(x+dx,z+dz)]=1;
+            dunLight(x,11,z,Color{190,120,255,255},6.0f,1.25f,LIGHT_CRYSTAL_PURPLE); }
+    }
     // ---- Ambientazione bioma, relativa alle stanze generate ----
     if (kind==1) {
         for(int i=0;i<nR;i++){ auto&r=gDunRooms[i]; if(i==spawnRoom) continue;
@@ -6486,17 +6787,17 @@ static void generateDungeon(uint32_t seed, int kind=0){
         if(gDunCarved[ii]&&!gDunBlocked[ii]&&!visOpen[ii]) unreachOpen++;
     }
     for(auto&r:gDunRooms) if(r.degree==1) deadEnds++;
-    printf("DUNGEON kind=%d name=%s seed=%u rooms=%d edges=%d loops=%d deadends=%d corridorCells=%ld loot=%d lights=%d reachable=%d reachableOpen=%d altar=%d pool=%d treasureClosed=%d treasureOpen=%d corridorStub=%d unreachableOpen=%d\n",
-           kind,dungeonKindName(kind),seed,nR,(int)gDunEdges.size(),loopsAdded,deadEnds,corridorCells,
-           (int)gDunLoot.size(),(int)gDunLights.size(),reachClosed,reachOpen,
+    printf("DUNGEON kind=%d name=%s seed=%u grid=%dx%d rooms=%d edges=%d loops=%d deadends=%d corridorCells=%ld loot=%d lights=%d events=%d reachable=%d reachableOpen=%d altar=%d pool=%d treasureClosed=%d treasureOpen=%d corridorStub=%d unreachableOpen=%d\n",
+           kind,dungeonKindName(kind),seed,DUN_X,DUN_Z,nR,(int)gDunEdges.size(),loopsAdded,deadEnds,corridorCells,
+           (int)gDunLoot.size(),(int)gDunLights.size(),[&]{int c=0;for(auto&r:gDunRooms)if(r.event)c++;return c;}(),reachClosed,reachOpen,
            [&]{auto&r=gDunRooms[altarRoom];for(int z=r.z;z<r.z+r.d;z++)for(int x=r.x;x<r.x+r.w;x++)if(visClosed[dunMapIdx(x,z)])return 1;return 0;}(),
            [&]{auto&r=gDunRooms[poolRoom];for(int z=r.z;z<r.z+r.d;z++)for(int x=r.x;x<r.x+r.w;x++)if(visClosed[dunMapIdx(x,z)])return 1;return 0;}(),
            visClosed[dunMapIdx((int)gDunVault.x,(int)gDunVault.y)]?1:0,
            visOpen[dunMapIdx((int)gDunVault.x,(int)gDunVault.y)]?1:0,
            unreachNonTreasure,unreachOpen);
     for(int i=0;i<nR;i++){ auto&r=gDunRooms[i];
-        printf("DUNGEON_ROOM kind=%d idx=%d name=%s x=%d z=%d w=%d d=%d role=%d degree=%d depth=%d shape=%d\n",
-               kind,i,r.name,r.x,r.z,r.w,r.d,r.role,r.degree,r.depth,r.shape); }
+        printf("DUNGEON_ROOM kind=%d idx=%d name=%s x=%d z=%d w=%d d=%d role=%d degree=%d depth=%d shape=%d event=%d\n",
+               kind,i,r.name,r.x,r.z,r.w,r.d,r.role,r.degree,r.depth,r.shape,r.event); }
     fflush(stdout);
     // Export mappa layout (PPM) per verifica/demo: DUNGEON_LAYOUT_PPM=path
     if(const char* ppmPath=getenv("DUNGEON_LAYOUT_PPM")){
@@ -6619,14 +6920,14 @@ static std::vector<Mesh> buildDungeonMeshes(){
     return out;
 }
 static void drawDungeonMinimap(Vector3 playerPos){
-    const float scale=228.0f/(float)DUN_X;
-    const int ox=1920-252,oy=44;
+    const float scale=150.0f/(float)DUN_X;
+    const int ox=1920-174,oy=34;
     const int mw=(int)(DUN_X*scale), mh=(int)(DUN_Z*scale);
     DrawRectangle(ox-8,oy-8,mw+16,mh+42,Color{18,14,28,205});
     DrawText(dungeonKindName(gDunKind),ox,oy+1,18,Color{255,220,170,255});
     for(int z=0;z<DUN_Z;z++)for(int x=0;x<DUN_X;x++){
         if(!gDunCarved[dunMapIdx(x,z)])continue;
-        Color col=gDunBlocked[dunMapIdx(x,z)]?Color{92,74,84,255}:(gDunKind==1?Color{92,150,82,255}:(gDunKind==2?Color{150,142,132,255}:(gDunKind==3?Color{148,142,168,255}:Color{150,132,112,255})));
+        Color col=gDunBlocked[dunMapIdx(x,z)]?Color{92,74,84,255}:(gDunKind==1?Color{92,150,82,255}:(gDunKind==2?Color{150,142,132,255}:(gDunKind==3?Color{148,142,168,255}:(gDunKind==4?Color{216,178,96,255}:Color{150,132,112,255}))));
         DrawRectangle(ox+(int)(x*scale),oy+22+(int)(z*scale),(int)ceilf(scale),(int)ceilf(scale),col);
     }
     for(auto&r:gDunRooms) if(r.role==3||r.role==2)
@@ -6784,14 +7085,27 @@ static Color lerpColor(Color a, Color b, float t) {
     };
 }
 
-static void drawVoidGradient(bool darkCastle=false) {
-    const int width = 1920;  // render target supersampling
+static void drawVoidGradient(bool darkCastle=false, float time=0.0f) {
+    const int width = 1920;
     const int height = 1080;
     const int strips = 96;
-    const Color topColor     = darkCastle ? Color{ 8, 5, 22, 255 }  : Color{ 18, 10, 38, 255 };
-    const Color horizonColor = darkCastle ? Color{ 52, 34, 86, 255 } : Color{ 92, 62, 128, 255 };
-    const Color bottomColor  = darkCastle ? Color{ 10, 6, 28, 255 }  : Color{ 22, 12, 44, 255 };
-
+    float alt = sinf(gEnv.dayT * 6.2831853f); // -1 mezzanotte, 0 alba/tramonto, 1 mezzogiorno
+    float dayF = std::clamp(alt * 1.6f, 0.0f, 1.0f);
+    float nightF = std::clamp(-alt * 1.8f, 0.0f, 1.0f);
+    float duskF = std::clamp(1.0f - fabsf(alt) * 2.6f, 0.0f, 1.0f);
+    if (darkCastle) { dayF *= 0.25f; nightF = std::max(nightF, 0.72f); duskF *= 0.4f; }
+    auto mix3 = [](Color a, Color b, Color c, float fb, float fc) {
+        Color r = lerpColor(a, b, fb);
+        return lerpColor(r, c, fc);
+    };
+    Color topColor = mix3(Color{14,10,36,255}, Color{58,84,140,255}, Color{70,44,96,255}, dayF, duskF * 0.7f);
+    Color horizonColor = mix3(Color{92,62,128,255}, Color{150,150,190,255}, Color{238,138,84,255}, dayF, duskF);
+    Color bottomColor = mix3(Color{22,12,44,255}, Color{84,84,128,255}, Color{96,52,80,255}, dayF, duskF * 0.8f);
+    if (gEnv.weather == 1 || gEnv.weather == 3) { // meteo: cielo grigio-viola desaturato
+        topColor = lerpColor(topColor, Color{52,54,78,255}, 0.55f);
+        horizonColor = lerpColor(horizonColor, Color{104,102,128,255}, 0.55f);
+        bottomColor = lerpColor(bottomColor, Color{44,42,66,255}, 0.55f);
+    }
     for (int i = 0; i < strips; i++) {
         float t = (float)i / (float)(strips - 1);
         Color color = (t < 0.58f)
@@ -6801,15 +7115,72 @@ static void drawVoidGradient(bool darkCastle=false) {
         int y1 = ((i + 1) * height) / strips;
         DrawRectangle(0, y0, width, std::max(1, y1 - y0), color);
     }
-
-    // Alone radiale dietro l'isola: rende il void profondo senza schiarire
-    // uniformemente tutto lo schermo.
-    // Il centro va passato come Vector2 (richiesto da raylib 6.2).
+    // Stelle deterministiche + aurora viola/verde di notte
+    if (nightF > 0.05f) {
+        for (int i = 0; i < 240; i++) {
+            float hx = hash3D(i, 7, 13, 4242u), hy = hash3D(i, 11, 3, 4243u);
+            int sx = (int)(hx * width), sy = (int)(hy * hy * height * 0.62f);
+            unsigned char a = (unsigned char)(nightF * (90.0f + hx * 150.0f));
+            int sz = (hy > 0.92f) ? 3 : 2;
+            DrawRectangle(sx, sy, sz, sz, Color{235, 238, 255, a});
+        }
+        for (int band = 0; band < 3; band++) {
+            for (int x = 0; x < width; x += 16) {
+                float yy = 120.0f + band * 54.0f + sinf((float)x * 0.0022f + time * 0.05f + band * 1.7f) * 46.0f;
+                unsigned char a = (unsigned char)(nightF * (26 - band * 6));
+                Color c = (band == 1) ? Color{150, 90, 230, a} : Color{80, 230, 170, a};
+                DrawRectangle(x, (int)yy, 16, 34 - band * 7, c);
+            }
+        }
+        // Luna pallida
+        float mx = width * (0.72f - gEnv.dayT * 0.18f), my = height * (0.30f - nightF * 0.13f);
+        DrawCircle((int)mx, (int)my, 34.0f, Color{232, 236, 248, (unsigned char)(nightF * 235)});
+        DrawCircle((int)mx + 14, (int)my - 8, 30.0f, Color{topColor.r, topColor.g, topColor.b, (unsigned char)(nightF * 200)});
+    }
+    // Sole basso caldo ad alba/tramonto
+    if (duskF > 0.08f && !darkCastle) {
+        float sx = width * (gEnv.dayT < 0.25f ? 0.22f : 0.78f);
+        float sy = height * 0.52f;
+        DrawCircleGradient(Vector2{sx, sy}, 340.0f,
+                           Color{255, 166, 84, (unsigned char)(duskF * 120)}, Color{255, 166, 84, 0});
+        DrawCircle((int)sx, (int)sy, 30.0f, Color{255, 206, 140, (unsigned char)(duskF * 240)});
+    }
     float radius = std::max((float)width, (float)height) * 0.72f;
     Vector2 center = { width / 2.0f, (float)((int)(height * 0.46f)) };
     DrawCircleGradient(center, radius,
-                       darkCastle ? Color{ 96, 62, 140, 34 } : Color{ 150, 104, 190, 46 },
-                       darkCastle ? Color{ 96, 62, 140, 0 }  : Color{ 150, 104, 190, 0 });
+                       Color{150, 104, 190, (unsigned char)(26 + nightF * 22)},
+                       Color{150, 104, 190, 0});
+}
+
+// Meteo a schermo: pioggia/neve/nebbia deterministiche, vento coerente.
+static void drawWeatherOverlay(float time) {
+    if (gEnv.weather == 0) return;
+    float wx = cosf(gEnv.windAngle) * gEnv.windStrength;
+    if (gEnv.weather == 1) { // pioggia: streaks diagonali lente
+        for (int i = 0; i < 260; i++) {
+            float hx = hash3D(i, 3, 9, 777u), hy = hash3D(i, 5, 1, 778u);
+            float speed = 0.55f + hx * 0.35f;
+            float y = fmodf(hy + time * speed, 1.0f) * 1180.0f - 50.0f;
+            float x = fmodf(hx * 1.13f + time * 0.03f * wx, 1.0f) * 2020.0f - 50.0f;
+            DrawLineEx(Vector2{x, y}, Vector2{x + wx * 9.0f, y + 26.0f}, 2.0f, Color{170, 205, 240, 105});
+        }
+    } else if (gEnv.weather == 2) { // neve: fiocchi voxel che derivano
+        for (int i = 0; i < 220; i++) {
+            float hx = hash3D(i, 8, 2, 888u), hy = hash3D(i, 4, 6, 889u);
+            float y = fmodf(hy + time * (0.045f + hx * 0.05f), 1.0f) * 1140.0f - 30.0f;
+            float x = fmodf(hx + sinf(time * 0.35f + i) * 0.008f + time * 0.008f * wx, 1.0f) * 1980.0f - 30.0f;
+            int sz = 3 + (int)(hx * 5.0f);
+            DrawRectangle((int)x, (int)y, sz, sz, Color{242, 247, 255, 175});
+        }
+    } else { // nebbia bassa: bande morbide che scorrono col vento
+        for (int band = 0; band < 7; band++) {
+            float y = 560.0f + band * 74.0f + sinf(time * 0.07f + band * 1.9f) * 18.0f;
+            float off = fmodf(time * 14.0f * wx + band * 317.0f, 640.0f) - 320.0f;
+            for (int x = -1; x < 4; x++)
+                DrawCircleGradient(Vector2{x * 640.0f + off + 320.0f, y}, 330.0f,
+                                   Color{196, 190, 220, 34}, Color{196, 190, 220, 0});
+        }
+    }
 }
 
 // Shader terreno:
@@ -6827,6 +7198,7 @@ in vec4 vertexColor;
 uniform mat4 mvp;
 uniform mat4 matModel;
 uniform float time;
+uniform vec2 windVec; // vento globale coerente (direzione * forza)
 out vec3 fragPosition;
 out vec3 fragNormal;
 out vec4 fragColor;
@@ -6842,17 +7214,17 @@ void main()
         float hang = clamp(phase, 0.0, 1.0);
         float wave = sin(time * 0.95 + pos.x * 55.0 + pos.z * 41.0 - pos.y * 34.0);
         float wave2 = sin(time * 1.45 + pos.x * 90.0 - pos.y * 55.0);
-        pos.x += (wave * 0.55 + wave2 * 0.18) * hang * hang * 0.017;
-        pos.z += (wave * 0.85) * hang * hang * 0.017;
+        pos.x += (wave * windVec.x + wave2 * 0.18) * hang * hang * 0.017;
+        pos.z += (wave * windVec.y) * hang * hang * 0.017;
         pos.y += wave2 * hang * 0.16 * 0.017;
     } else if (anim > 2.5 && anim < 3.5) {   // nuvola: deriva lenta
-        pos.x += sin(time * 0.045 + phase * 6.2831) * 1.3 * 0.017;
-        pos.z += cos(time * 0.032 + phase * 4.7) * 0.8 * 0.017;
+        pos.x += (sin(time * 0.045 + phase * 6.2831) * 0.7 + windVec.x * 0.9) * 0.017;
+        pos.z += (cos(time * 0.032 + phase * 4.7) * 0.5 + windVec.y * 0.9) * 0.017;
         pos.y += sin(time * 0.065 + phase * 9.4) * 0.22 * 0.017;
     } else if (anim > 3.5 && anim < 4.5) {   // foglie: respiro al vento
         float sway = sin(time * 0.80 + pos.x * 70.0 + pos.z * 58.0 + pos.y * 22.0);
-        pos.x += sway * 0.28 * 0.017;
-        pos.z += sway * 0.18 * 0.017;
+        pos.x += sway * windVec.x * 0.34 * 0.017;
+        pos.z += sway * windVec.y * 0.34 * 0.017;
         pos.y += sin(time * 1.10 + pos.x * 95.0) * 0.10 * 0.017;
     }
     fragPosition = (matModel * vec4(pos, 1.0)).xyz;
@@ -6880,6 +7252,10 @@ uniform float fogTop;
 uniform float fogHeightFalloff;
 uniform float time;
 uniform float lightScale;
+uniform vec3 sunColor;     // colore/intensita' sole o luna
+uniform vec3 ambientTint;  // tinta ambiente giorno/notte/meteo
+uniform float season;      // 0 primavera 1 estate 2 autunno 3 inverno
+uniform float saturation;  // grading meteo/ora
 // Lente di occlusione circolare attorno al player (screen-space):
 // foreground tra camera e player dissolto con bordo a gradiente.
 uniform vec2 lensCenterPx;   // centro player in pixel (origine basso-sinistra)
@@ -7045,7 +7421,12 @@ void main()
     }
     // Hemisphere dungeon: cielo caldo dall'alto, rimbalzo viola freddo dal void
     vec3 hemi = mix(vec3(0.62, 0.58, 0.78), vec3(1.08, 0.98, 0.82), clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
-    base *= ao * hemi * (0.74 + diffuse * 0.40 * shadow);
+    if (foliage) { // stagioni sulle chiome: fioritura, autunno, inverno pallido
+        if (season > 1.5 && season < 2.5) base = mix(base, vec3(0.78, 0.42, 0.16), 0.38 + hash2 * 0.30);
+        else if (season > 2.5) base = mix(base, vec3(0.72, 0.80, 0.86), 0.34);
+        else if (season < 0.5) base = mix(base, vec3(0.92, 0.62, 0.72), smoothstep(0.72, 0.95, hash2) * 0.45);
+    }
+    base *= ao * hemi * ambientTint * (vec3(0.74) + sunColor * diffuse * 0.40 * shadow);
     // Specular da roughness + planar reflection approssimata acqua/vetri
     vec3 H = normalize(sunDir + V);
     float spec = pow(clamp(dot(Nm, H), 0.0, 1.0), mix(90.0, 8.0, roughness))
@@ -7216,7 +7597,7 @@ void main()
     // Color grading dungeon: saturazione controllata, caldo nelle luci,
     // viola nelle ombre, vignetta leggera
     float lum = dot(color, vec3(0.299, 0.587, 0.114));
-    color = mix(vec3(lum), color, 1.08);
+    color = mix(vec3(lum), color, saturation);
     color *= mix(vec3(0.96, 0.93, 1.05), vec3(1.04, 1.0, 0.94), smoothstep(0.15, 0.85, lum));
     vec2 vigUv = gl_FragCoord.xy / vec2(1920.0, 1080.0) - 0.5;
     color *= 1.0 - dot(vigUv, vigUv) * 0.42;
@@ -7249,6 +7630,7 @@ uniform mat4 mvp;
 uniform mat4 matModel;
 uniform float time;
 uniform vec3 cameraPosition;
+uniform vec2 windVec;
 out vec3 fragPosition;
 out vec4 fragColor;
 void main()
@@ -7261,8 +7643,8 @@ void main()
     float bendAmt = vertexTexCoord.y * vertexTexCoord.y;
     float sway = sin(time * 0.95 + vertexTexCoord.x
                      + base.x * 13.0 + base.z * 9.0) * 0.010;
-    pos.x += sway * bendAmt;
-    pos.z += sway * 0.6 * bendAmt;
+    pos.x += sway * windVec.x * bendAmt;
+    pos.z += sway * windVec.y * bendAmt;
     fragPosition = (matModel * vec4(pos, 1.0)).xyz;
     fragColor = vertexColor;
     gl_Position = mvp * vec4(pos, 1.0);
@@ -7277,6 +7659,8 @@ uniform vec2 lensCenterPx;
 uniform vec3 lensPlayerPos;
 uniform float lensStrength;
 uniform int lensPass;
+uniform vec3 ambientTint;
+uniform float saturation;
 out vec4 finalColor;
 void main()
 {
@@ -7297,7 +7681,7 @@ void main()
     fog = max(fog, smoothstep(3.8, 5.9, dist));
     vec3 color = mix(fragColor.rgb, vec3(92.0, 62.0, 128.0) / 255.0, fog);
     float lum = dot(color, vec3(0.299, 0.587, 0.114));
-    color = mix(vec3(lum), color, 1.12) * vec3(1.04, 1.0, 0.94);
+    color = mix(vec3(lum), color, saturation) * ambientTint * vec3(1.04, 1.0, 0.94);
     vec2 vigUv = gl_FragCoord.xy / vec2(1920.0, 1080.0) - 0.5;
     color *= 1.0 - dot(vigUv, vigUv) * 0.42;
     finalColor = vec4(clamp(color, 0.0, 1.0), lensPass == 1 ? lensAlpha : 1.0);
@@ -7844,6 +8228,377 @@ static void buildSmallChunkMeshes(int cx,int cz,SmallChunkMeshes&out){
 // ----------------------------------------------------------------------------
 // Entry point
 // ----------------------------------------------------------------------------
+
+// ----------------------------------------------------------------------------
+// GAMEPLAY DEMO PIANO TOTALE (locale): party, combattimento, boss, gear,
+// ordini raccolta, villaggio vivo/servizi, UI snella controller Xbox.
+// ----------------------------------------------------------------------------
+struct HeroDef { const char* name; const char* element; Color main; Color accent; float hp, atk, def, spd, mag; };
+static const HeroDef HERO_DEFS[4] = {
+    {"Kael",  "Cristallo", {52,92,150,255},  {96,220,255,255}, 120, 16, 10, 1.00f, 12},
+    {"Sylva", "Foresta",   {54,128,66,255},  {255,214,92,255}, 105, 14, 8,  1.12f, 15},
+    {"Bruno", "Montagna",  {138,78,48,255},  {255,150,64,255}, 150, 19, 14, 0.88f, 6},
+    {"Nyx",   "Void",      {62,42,104,255},  {210,120,255,255},100, 15, 7,  1.08f, 19},
+};
+struct HeroState { float hp=100; int level=1; int xp=0; };
+struct GearSetDef {
+    const char* name; const char* material; const char* rarity; const char* type;
+    Color primary, secondary, accent; int price; float dmg, def, spd, crit, mag, weight;
+    const char* bonus2; const char* bonus4; const char* bonus7;
+};
+// 30 set ispirati alla reference Minecraft Dungeons: armi/armature/artefatti/
+// archi colorati e dettagliati. Ogni set = 7 pezzi = 210 prop uniche.
+static const GearSetDef GEAR_SETS[30] = {
+ {"Recluta di Legno","Legno","Comune","Spada+Scudo",{138,90,48,255},{106,69,38,255},{200,168,106,255},180,9,12,.5f,3,1,8,"+5% raccolta","+8 difesa","Colpo sicuro"},
+ {"Guardia di Ferro","Ferro","Comune","Spada+Scudo",{150,156,166,255},{92,98,112,255},{220,224,232,255},320,13,18,.2f,4,2,14,"+10 HP","+12 difesa","Muro di ferro"},
+ {"Cacciatore Verde","Cuoio","Comune","Arco",{74,124,58,255},{48,82,42,255},{214,190,110,255},340,14,10,1.2f,9,3,7,"+funghi/foglie","+10% velocita'","Freccia tripla"},
+ {"Acolito Ciano","Cristallo","Non comune","Bastone+Artefatto",{54,150,190,255},{32,92,140,255},{150,240,255,255},620,16,11,.6f,6,18,8,"+12 magia","Scudo cristallo","Nova ciano"},
+ {"Pelle di Lupo","Pelliccia","Non comune","Asce",{122,104,86,255},{82,66,52,255},{236,226,204,255},680,19,13,1.0f,10,2,10,"+carne","+15% critico","Furia lupo"},
+ {"Rame del Fiume","Rame","Non comune","Tridente",{176,104,64,255},{52,140,150,255},{170,240,230,255},720,18,14,.7f,7,10,11,"+pesce/materiali","Onda lenta","Marea"},
+ {"Strega Viola","Ossidiana","Raro","Falce+Artefatto",{86,52,140,255},{42,28,82,255},{226,150,255,255},1250,24,14,.8f,12,24,9,"+essenze","Drain vita","Eclissi"},
+ {"Cavaliere Ambra","Ambra","Raro","Lancia+Scudo",{196,132,44,255},{128,78,30,255},{255,220,130,255},1320,25,22,.5f,8,8,15,"+minerali","+18 difesa","Carica ambra"},
+ {"Sentinella Neve","Ghiaccio","Raro","Arco lungo",{190,226,244,255},{110,160,205,255},{255,255,255,255},1400,26,15,.9f,13,16,10,"nemici lenti","Freccia gelo","Tempesta neve"},
+ {"Fabbro Vulcano","Basaltio","Raro","Martello",{70,58,58,255},{150,58,34,255},{255,150,64,255},1500,30,20,.1f,7,12,19,"+minerali","Ustione","Eruzione"},
+ {"Pirata del Void","Void","Epico","Sciabole",{52,38,92,255},{24,18,52,255},{196,120,255,255},2300,34,17,1.4f,18,18,9,"+essenze void","Blink","Tempesta void"},
+ {"Regina Fungo","Micelio","Epico","Bastone+Artefatto",{166,72,92,255},{96,132,70,255},{255,214,150,255},2400,30,18,.7f,10,30,10,"+funghi x2","Spore curative","Foresta viva"},
+ {"Drago Smeraldo","Smeraldo","Epico","Spada drago",{36,150,92,255},{20,92,60,255},{190,255,190,255},2600,38,24,.8f,14,20,13,"+foglie","Soffio verde","Drago smeraldo"},
+ {"Golem Dorato","Oro","Epico","Martello+Scudo",{214,164,52,255},{146,104,34,255},{255,240,170,255},2800,36,32,.0f,6,10,24,"+oro vendite","Pelle oro","Colosso"},
+ {"Arciere Stella","Argento stellare","Epico","Arco stellare",{150,170,230,255},{70,86,160,255},{255,244,190,255},2900,40,18,1.1f,20,22,9,"critici luminosi","Pioggia stelle","Supernova"},
+ {"Angelo Caduto","Piume rosse","Leggendario","Spadone runico",{236,228,220,255},{150,52,58,255},{255,190,120,255},4200,48,28,.7f,16,28,15,"ali: +velocita'","Giudizio","Caduta celeste"},
+ {"Guardiano Antico","Pietra runica","Leggendario","Martello colossale",{128,132,140,255},{74,78,92,255},{255,190,80,255},4500,50,40,-.1f,8,14,28,"+minerali rari","Terremoto","Sentinella eterna"},
+ {"Drago Cristallo","Cristallo vivo","Leggendario","Lame cristallo",{96,210,240,255},{120,90,220,255},{230,250,255,255},4800,52,26,1.0f,18,34,12,"+cristalli","Ali cristallo","Respiro drago"},
+ {"Signore Tempo","Sabbia eterna","Leggendario","Clessidra+Falce",{216,178,96,255},{120,92,54,255},{255,244,190,255},5000,46,25,.9f,15,36,11,"ordini +10%","Rallenta boss","Loop temporale"},
+ {"Necromante","Osso","Leggendario","Bastone osseo",{220,214,196,255},{62,58,72,255},{150,255,190,255},4600,44,22,.6f,12,40,10,"loot extra","Spiriti","Armata ossa"},
+ {"Fenice","Piuma fenice","Mitico","Arco fenice",{240,116,44,255},{170,44,40,255},{255,220,110,255},7200,62,30,1.2f,22,38,11,"revive 1 volta","Fiamme vive","Rinascita"},
+ {"Abisso","Abisso","Mitico","Tridente abisso",{28,62,110,255},{12,28,62,255},{110,240,255,255},7600,64,32,.8f,18,42,14,"+essenze","Pressione","Maremoto"},
+ {"Serafino","Luce ancestrale","Mitico","Lancia serafino",{248,240,214,255},{210,170,80,255},{255,255,255,255},8200,68,36,1.0f,20,44,13,"cura party","Anelli occhi","Giudizio ancestrale"},
+ {"Evangelion Void","Nucleo rosso","Mitico","Lancia lunga",{92,60,150,255},{38,28,78,255},{255,70,70,255},8800,72,34,1.1f,24,46,14,"campo AT","Ali luce","Impatto finale"},
+ {"Recluta Arcobaleno","Prisma","Raro","Arco prisma",{220,90,140,255},{70,170,220,255},{255,230,120,255},1600,28,16,1.0f,14,20,9,"colori: +loot","Frecce prisma","Arcobaleno"},
+ {"Minatore Profondo","Ferro nero","Non comune","Piccone",{84,78,74,255},{48,44,42,255},{255,190,90,255},760,20,16,.4f,6,4,16,"+minerali x2","Scavo rapido","Vena madre"},
+ {"Bardo Errante","Legno sonoro","Raro","Liuto+Artefatto",{170,120,70,255},{96,64,44,255},{255,214,150,255},1450,24,15,1.1f,11,26,8,"prezzi migliori","Canzone party","Concerto"},
+ {"Assassino Ombra","Ombra","Epico","Pugnali",{44,44,58,255},{20,20,30,255},{170,120,255,255},2700,42,16,1.6f,26,14,7,"dalle spalle x2","Invisibilita'","Mille tagli"},
+ {"Paladino Sole","Sole","Leggendario","Mazza+Scudo",{244,196,76,255},{180,120,40,255},{255,250,210,255},4700,50,34,.5f,12,30,17,"cura a colpi","Scudo sole","Alba eterna"},
+ {"Custode Reliquie","Reliquia","Mitico","Artefatti",{150,110,190,255},{84,58,130,255},{255,220,150,255},8000,58,34,.9f,18,50,12,"reliquie x2","Museo vivo","Collezione completa"},
+};
+static const char* GEAR_PIECES[7] = {"Arma","Scudo","Elmo","Corazza","Spallacci","Stivali","Talismano"};
+static const char* MATERIAL_NAMES[6] = {"Funghi","Carne","Foglie","Minerali","Cristalli","Essenze/Sabbia"};
+static const char* ORDER_NAMES[6] = {"funghi","carne","foglie","minerali","cristalli","essenze"};
+struct Enemy { Vector3 pos; float hp,maxHp,speed,dmg,cooldown,phase; int type; bool alive=true, elite=false; };
+struct BossState { bool active=false, alive=false; Vector3 pos; float hp=1,maxHp=1,cooldown=0,telegraph=0,phase=0; int type=0; const char* name=""; };
+struct GameState {
+    HeroState heroes[4]; int active=0;
+    int dungeonLevel[5]={1,1,1,1,1}; int currentKind=0; bool master=false; int masterTier=0;
+    int villageLevel=1; float villageProgress=0.25f; int buildStage=1; float buildTimer=0;
+    int gold=250; int materials[6]={6,4,8,5,2,1};
+    int runGold=0; int runMaterials[6]={}; std::vector<std::pair<int,int>> runGear;
+    bool owned[30][7]={}; int equippedSet=0; int weaponUpgrade=0; int enchant=0; int potions=2;
+    int orders[4]={4,0,3,5}; int menu=0; int menuSel=0; // 1 inventario 2 villaggio
+    float attackTimer=0, abilityCd=0, rollTimer=0, invuln=0, messageTimer=0, time=0;
+    char message[160]=""; std::vector<Enemy> enemies; BossState boss;
+    bool objectiveDone=false, playerDead=false, completedRun=false; int kills=0;
+    uint32_t rng=12345;
+};
+static GameState gGame;
+static uint32_t gameRand(){ gGame.rng=gGame.rng*1664525u+1013904223u; return gGame.rng>>8; }
+static float gameRandf(){ return (gameRand()%10000)/10000.0f; }
+static void gameMessage(const char* fmt,...){ va_list ap; va_start(ap,fmt); vsnprintf(gGame.message,sizeof(gGame.message),fmt,ap); va_end(ap); gGame.messageTimer=4.0f; }
+static int ownedPieces(int set){ int n=0; for(int i=0;i<7;i++) if(gGame.owned[set][i]) n++; return n; }
+static void gearTotals(float& dmg,float& def,float& spd,float& crit,float& mag){
+    const GearSetDef& g=GEAR_SETS[gGame.equippedSet]; int n=ownedPieces(gGame.equippedSet);
+    float f=n/7.0f; dmg=g.dmg*f+gGame.weaponUpgrade*3.0f; def=g.def*f; spd=g.spd*f; crit=g.crit*f; mag=g.mag*f+gGame.enchant*4.0f;
+    if(n>=2){ dmg*=1.08f; mag*=1.08f; } if(n>=4){ def*=1.15f; spd+=0.08f; } if(n>=7){ dmg*=1.18f; crit+=6; }
+}
+static float heroAtk(int i){ float d,df,s,c,m; gearTotals(d,df,s,c,m); return HERO_DEFS[i].atk+d+(gGame.heroes[i].level-1)*2.0f; }
+static float heroDef(int i){ float d,df,s,c,m; gearTotals(d,df,s,c,m); return HERO_DEFS[i].def+df; }
+static void initGame(uint32_t seed){
+    gGame=GameState{}; gGame.rng=seed^0x51ab3u;
+    for(int i=0;i<4;i++){ gGame.heroes[i].hp=HERO_DEFS[i].hp; }
+    for(int i=0;i<7;i++) gGame.owned[0][i]=true;
+    gGame.owned[1][0]=gGame.owned[1][2]=true; gGame.owned[2][0]=true;
+    gameMessage("Villaggio vivo: scegli dungeon, ordini ai compagni, torna con loot");
+}
+static void saveGame(bool autotest){
+    if(autotest) return; FILE* f=fopen("voxeldungeon_save.txt","w"); if(!f)return;
+    fprintf(f,"%d %d %d %d %d %d %d %d %d %d %d\n",gGame.gold,gGame.villageLevel,gGame.buildStage,gGame.equippedSet,gGame.weaponUpgrade,gGame.enchant,gGame.potions,gGame.dungeonLevel[0],gGame.dungeonLevel[1],gGame.dungeonLevel[2],gGame.dungeonLevel[3]);
+    fprintf(f,"%d\n",gGame.dungeonLevel[4]);
+    for(int i=0;i<6;i++) fprintf(f,"%d ",gGame.materials[i]); fprintf(f,"\n");
+    for(int i=0;i<4;i++) fprintf(f,"%d %d %.0f\n",gGame.heroes[i].level,gGame.heroes[i].xp,gGame.heroes[i].hp);
+    for(int s=0;s<30;s++){ for(int i=0;i<7;i++) fputc(gGame.owned[s][i]?'1':'0',f); fputc('\n',f); }
+    fclose(f);
+}
+static void loadGame(bool autotest){
+    if(autotest) return; FILE* f=fopen("voxeldungeon_save.txt","r"); if(!f)return;
+    int a,b,c,d,e,g,h,i,j,k,l; if(fscanf(f,"%d %d %d %d %d %d %d %d %d %d %d",&a,&b,&c,&d,&e,&g,&h,&i,&j,&k,&l)==11){
+        gGame.gold=a;gGame.villageLevel=b;gGame.buildStage=c;gGame.equippedSet=std::clamp(d,0,29);gGame.weaponUpgrade=e;gGame.enchant=g;gGame.potions=h;
+        gGame.dungeonLevel[0]=i;gGame.dungeonLevel[1]=j;gGame.dungeonLevel[2]=k;gGame.dungeonLevel[3]=l;
+        int t; if(fscanf(f,"%d",&t)==1)gGame.dungeonLevel[4]=t;
+        for(int m=0;m<6;m++) fscanf(f,"%d",&gGame.materials[m]);
+        for(int m=0;m<4;m++){int lv,xp;float hp; if(fscanf(f,"%d %d %f",&lv,&xp,&hp)==3){gGame.heroes[m].level=lv;gGame.heroes[m].xp=xp;gGame.heroes[m].hp=hp;}}
+        char line[32]; for(int s=0;s<30;s++) if(fscanf(f,"%31s",line)==1) for(int p=0;p<7&&line[p];p++) gGame.owned[s][p]=line[p]=='1';
+    } fclose(f);
+}
+static int minHeroLevel(){ int m=999; for(auto&h:gGame.heroes)m=std::min(m,h.level); return m; }
+static void resolveOrders(bool insideDungeon){
+    int lvl=minHeroLevel();
+    for(int i=0;i<4;i++){ if(i==gGame.active) continue;
+        bool ok=gameRandf()<0.60f; int mat=gGame.orders[i];
+        if(ok){ int qty=(insideDungeon?2+lvl:1+gameRand()%3); gGame.materials[mat]+=qty;
+            gameMessage("%s torna con %d %s (liv.%d)",HERO_DEFS[i].name,qty,MATERIAL_NAMES[mat],lvl);
+        } else gameMessage("%s: raccolta fallita (60%% riuscita)",HERO_DEFS[i].name);
+    }
+}
+static void villageAdvance(bool completed){
+    gGame.buildStage=std::min(12,gGame.buildStage+1);
+    gGame.villageProgress=std::min(1.0f,gGame.villageProgress+(completed?0.22f:0.10f));
+    if(gGame.villageProgress>=1.0f){ gGame.villageProgress=0.15f; }
+    gameMessage("Villaggio: cantiere avanzato, nuova casa/servizio visibile");
+}
+static void spawnDungeonActors(int kind,int level,bool master){
+    gGame.currentKind=kind; gGame.master=master; gGame.masterTier=master?(level/5):0;
+    gGame.enemies.clear(); gGame.boss=BossState{}; gGame.objectiveDone=false; gGame.completedRun=false; gGame.kills=0;
+    gGame.runGold=0; for(int i=0;i<6;i++)gGame.runMaterials[i]=0; gGame.runGear.clear();
+    int count=std::min(34,12+level*2+(master?8:0));
+    for(int n=0;n<count && !gDunRooms.empty();n++){
+        const DunRoom& r=gDunRooms[gameRand()%gDunRooms.size()];
+        if(r.role==1) continue;
+        int x=r.x+3+(int)(gameRand()%std::max(1,r.w-6)), z=r.z+3+(int)(gameRand()%std::max(1,r.d-6));
+        if(!gDunCarved[dunMapIdx(x,z)]||gDunBlocked[dunMapIdx(x,z)]) continue;
+        Enemy e; e.pos={(x+.5f)*CUBE_SIZE,CUBE_SIZE,(z+.5f)*CUBE_SIZE};
+        e.type=(kind*2+n)%8; e.elite=(n%9==8); float scale=(1.0f+level*0.16f)*(e.elite?2.6f:1.0f);
+        e.maxHp=e.hp=(34+gameRand()%28)*scale; e.dmg=(5+level*1.4f)*(e.elite?1.8f:1.0f);
+        e.speed=(0.16f+gameRandf()*0.08f)*(e.type==3?1.35f:(e.type==4?0.62f:1.0f)); e.cooldown=gameRandf(); e.phase=gameRandf()*6.28f;
+        gGame.enemies.push_back(e);
+    }
+    if(master){
+        gGame.boss.active=true; gGame.boss.alive=true;
+        gGame.boss.pos={gDunAltar.x*CUBE_SIZE,CUBE_SIZE,gDunAltar.y*CUBE_SIZE};
+        gGame.boss.type=(kind+gGame.masterTier)%3;
+        gGame.boss.name=gGame.boss.type==0?"ANGELO CADUTO":(gGame.boss.type==1?"GUARDIANO CORAZZATO":"DRAGO DI CRISTALLO");
+        gGame.boss.maxHp=gGame.boss.hp=650.0f+level*130.0f; gGame.boss.cooldown=2.0f;
+    }
+    printf("GAME_SPAWN kind=%d level=%d master=%d enemies=%d boss=%d\n",kind,level,master?1:0,(int)gGame.enemies.size(),gGame.boss.active?1:0); fflush(stdout);
+}
+static void awardGearPiece(int set,int piece,bool runLoot){
+    set=std::clamp(set,0,29); piece=std::clamp(piece,0,6);
+    if(runLoot) gGame.runGear.push_back({set,piece}); else gGame.owned[set][piece]=true;
+    gameMessage("Loot: %s - %s (%s)",GEAR_SETS[set].name,GEAR_PIECES[piece],GEAR_SETS[set].rarity);
+}
+static void gainXp(int hero,int amount){
+    HeroState& h=gGame.heroes[hero]; h.xp+=amount;
+    while(h.xp>=h.level*100){ h.xp-=h.level*100; h.level++; h.hp=HERO_DEFS[hero].hp+(h.level-1)*12; gameMessage("%s livello %d!",HERO_DEFS[hero].name,h.level); }
+}
+static void finishDungeonRun(bool completed,bool died,bool autotest){
+    if(died){
+        gameMessage("Morto: perdi loot e oro del dungeon");
+        gGame.runGold=0; for(int i=0;i<6;i++)gGame.runMaterials[i]=0; gGame.runGear.clear();
+        gGame.heroes[gGame.active].hp=HERO_DEFS[gGame.active].hp*0.55f;
+    } else {
+        gGame.gold+=gGame.runGold; for(int i=0;i<6;i++)gGame.materials[i]+=gGame.runMaterials[i];
+        for(auto&gp:gGame.runGear) gGame.owned[gp.first][gp.second]=true;
+        if(completed){
+            int kind=gGame.currentKind; int before=gGame.dungeonLevel[kind];
+            gGame.dungeonLevel[kind]++;
+            int xp=45+before*12+(gGame.master?120:0);
+            if(kind==4){ for(int i=0;i<4;i++)gainXp(i,xp/2); } else gainXp(std::min(kind,3),xp);
+            if(gGame.master){ gGame.villageLevel=std::max(gGame.villageLevel,gGame.masterTier+1); }
+            gameMessage("%s completato: livello %d -> %d",dungeonKindName(kind),before,gGame.dungeonLevel[kind]);
+        }
+    }
+    resolveOrders(true); villageAdvance(completed); saveGame(autotest);
+    gGame.runGold=0; for(int i=0;i<6;i++)gGame.runMaterials[i]=0; gGame.runGear.clear();
+}
+static bool gameButton(int b){ return IsGamepadAvailable(0)&&IsGamepadButtonPressed(0,b); }
+static void damagePlayer(float dmg){
+    if(gGame.invuln>0||gGame.rollTimer>0) return;
+    float mitigated=std::max(1.0f,dmg-heroDef(gGame.active)*0.22f);
+    gGame.heroes[gGame.active].hp-=mitigated; gGame.invuln=0.45f;
+    if(gGame.heroes[gGame.active].hp<=0){ gGame.heroes[gGame.active].hp=0; gGame.playerDead=true; }
+}
+static void playerAttack(Vector3 playerPos,float yaw,bool ability){
+    gGame.attackTimer=0.32f; if(ability)gGame.abilityCd=2.2f;
+    Vector3 fwd={sinf(yaw),0,-cosf(yaw)}; float range=ability?0.34f:0.20f;
+    float dmg=heroAtk(gGame.active)*(ability?1.9f:1.0f);
+    float d,df,s,crit,mag; gearTotals(d,df,s,crit,mag);
+    if(gameRandf()*100.0f<crit) dmg*=1.7f;
+    for(auto&e:gGame.enemies){ if(!e.alive)continue; Vector3 to={e.pos.x-playerPos.x,0,e.pos.z-playerPos.z}; float dist=sqrtf(to.x*to.x+to.z*to.z);
+        if(dist<range&&(ability||(to.x*fwd.x+to.z*fwd.z)>-0.02f)){ e.hp-=dmg; if(e.hp<=0){e.alive=false;gGame.kills++;gGame.runGold+=e.elite?90:18;gGame.runMaterials[gameRand()%6]+=e.elite?3:1;
+            if(e.elite)awardGearPiece((gGame.currentKind*5+gGame.dungeonLevel[gGame.currentKind])%30,gameRand()%7,true);} } }
+    if(gGame.boss.active&&gGame.boss.alive){ float dist=hypotf(gGame.boss.pos.x-playerPos.x,gGame.boss.pos.z-playerPos.z);
+        if(dist<range+0.22f){ gGame.boss.hp-=dmg; if(gGame.boss.hp<=0){ gGame.boss.alive=false; gGame.objectiveDone=true;
+            int set=(gGame.currentKind*5+std::max(0,gGame.masterTier-1))%30;
+            for(int i=0;i<7;i++)gGame.runGear.push_back({set,i});
+            gGame.runGold+=600; gameMessage("Piano Maestro: SET COMPLETO %s garantito!",GEAR_SETS[set].name); } } }
+}
+static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool nearVillage,bool autotest){
+    gGame.time+=dt; gGame.attackTimer=std::max(0.0f,gGame.attackTimer-dt); gGame.abilityCd=std::max(0.0f,gGame.abilityCd-dt);
+    gGame.rollTimer=std::max(0.0f,gGame.rollTimer-dt); gGame.invuln=std::max(0.0f,gGame.invuln-dt); gGame.messageTimer=std::max(0.0f,gGame.messageTimer-dt);
+    if(!inDungeon){ gGame.buildTimer+=dt; if(gGame.buildTimer>18.0f){gGame.buildTimer=0;gGame.villageProgress=std::min(1.0f,gGame.villageProgress+0.04f);} }
+    // Menu: Start/Back o Tab inventario; Y/V villaggio quando vicino (o demo)
+    if(IsKeyPressed(KEY_TAB)||gameButton(GAMEPAD_BUTTON_MIDDLE_LEFT)||gameButton(GAMEPAD_BUTTON_MIDDLE_RIGHT)) gGame.menu=(gGame.menu==1?0:1);
+    if((IsKeyPressed(KEY_V)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_UP))&&!inDungeon&&(nearVillage||autotest)) gGame.menu=(gGame.menu==2?0:2);
+    if(gGame.menu!=0){
+        int maxSel=gGame.menu==1?29:7;
+        if(IsKeyPressed(KEY_DOWN)||gameButton(GAMEPAD_BUTTON_LEFT_FACE_DOWN))gGame.menuSel=(gGame.menuSel+1)%(maxSel+1);
+        if(IsKeyPressed(KEY_UP)||gameButton(GAMEPAD_BUTTON_LEFT_FACE_UP))gGame.menuSel=(gGame.menuSel+maxSel)%(maxSel+1);
+        bool confirm=IsKeyPressed(KEY_ENTER)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_DOWN);
+        if(confirm&&gGame.menu==1){ if(ownedPieces(gGame.menuSel)>0){gGame.equippedSet=gGame.menuSel;gameMessage("Equipaggiato %s (%d/7)",GEAR_SETS[gGame.menuSel].name,ownedPieces(gGame.menuSel));} }
+        if(confirm&&gGame.menu==2){
+            int s=gGame.menuSel;
+            if(s==0){ if(gGame.gold>=80&&gGame.materials[3]>=2){gGame.gold-=80;gGame.materials[3]-=2;gGame.weaponUpgrade++;gameMessage("Fabbro: arma +%d",gGame.weaponUpgrade);}else gameMessage("Fabbro: servono 80 oro + 2 minerali"); }
+            else if(s==1){ if(gGame.gold>=100&&gGame.materials[4]>=1){gGame.gold-=100;gGame.materials[4]--;gGame.enchant++;gameMessage("Incantatore: incanto livello %d",gGame.enchant);}else gameMessage("Incanto: 100 oro + 1 cristallo"); }
+            else if(s==2){ int sold=0; for(int i=0;i<6;i++){int q=std::max(0,gGame.materials[i]-2);sold+=q*14;gGame.materials[i]-=q;} gGame.gold+=sold; gameMessage("Mercante: venduto per %d oro",sold); }
+            else if(s==3){ if(gGame.materials[0]>=2&&gGame.materials[1]>=1){gGame.materials[0]-=2;gGame.materials[1]--;gGame.potions++;gameMessage("Cucina: pozione pronta (%d)",gGame.potions);}else gameMessage("Cucina: 2 funghi + 1 carne"); }
+            else if(s==4){ gameMessage("Bacheca: completa dungeon, elite e Piano Maestro"); }
+            else if(s==5){ int i=(gGame.active+1)%4; gGame.orders[i]=(gGame.orders[i]+1)%6; gameMessage("Ordine %s: raccogli %s",HERO_DEFS[i].name,ORDER_NAMES[gGame.orders[i]]); }
+            else if(s==6){ resolveOrders(false); }
+            else { gGame.menu=0; }
+            saveGame(autotest);
+        }
+        if(IsKeyPressed(KEY_ESCAPE)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT))gGame.menu=0;
+        return;
+    }
+    // Selezione personaggio fuori dungeon; switch solo Piano Maestro
+    bool prev=IsKeyPressed(KEY_ONE)||gameButton(GAMEPAD_BUTTON_LEFT_TRIGGER_1);
+    bool next=gameButton(GAMEPAD_BUTTON_RIGHT_TRIGGER_1);
+    if(IsKeyPressed(KEY_TWO))gGame.active=1; if(IsKeyPressed(KEY_THREE))gGame.active=2; if(IsKeyPressed(KEY_FOUR))gGame.active=3;
+    if(prev||next){ if(!inDungeon||gGame.master){ gGame.active=(gGame.active+(next?1:3))%4; gameMessage("Personaggio: %s (%s)",HERO_DEFS[gGame.active].name,HERO_DEFS[gGame.active].element); }
+        else gameMessage("Switch solo nei Piani Maestri"); }
+    if(IsKeyPressed(KEY_J)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_LEFT)) playerAttack(playerPos,yaw,false);
+    if((IsKeyPressed(KEY_L)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_UP))&&gGame.abilityCd<=0) playerAttack(playerPos,yaw,true);
+    if(IsKeyPressed(KEY_K)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT)) gGame.rollTimer=0.32f;
+    if((IsKeyPressed(KEY_H)||gameButton(GAMEPAD_BUTTON_LEFT_FACE_RIGHT))&&gGame.potions>0){gGame.potions--;gGame.heroes[gGame.active].hp=std::min(HERO_DEFS[gGame.active].hp+(gGame.heroes[gGame.active].level-1)*12,gGame.heroes[gGame.active].hp+45);gameMessage("Pozione usata");}
+    if(!inDungeon) return;
+    for(auto&e:gGame.enemies){ if(!e.alive)continue; e.cooldown-=dt;
+        float dx=playerPos.x-e.pos.x,dz=playerPos.z-e.pos.z,dist=hypotf(dx,dz);
+        if(dist<0.52f&&dist>0.075f){ float nx=e.pos.x+dx/dist*e.speed*dt,nz=e.pos.z+dz/dist*e.speed*dt;
+            if(dungeonWalkableWorld(nx,e.pos.z))e.pos.x=nx; if(dungeonWalkableWorld(e.pos.x,nz))e.pos.z=nz; }
+        if(dist<0.095f&&e.cooldown<=0){e.cooldown=1.05f;damagePlayer(e.dmg);} }
+    if(gGame.boss.active&&gGame.boss.alive){ BossState&b=gGame.boss; b.cooldown-=dt; b.phase=b.hp>b.maxHp*0.66f?0:(b.hp>b.maxHp*0.33f?1:2);
+        float dx=playerPos.x-b.pos.x,dz=playerPos.z-b.pos.z,dist=hypotf(dx,dz);
+        if(b.telegraph>0){ b.telegraph-=dt; if(b.telegraph<=0&&dist<0.42f)damagePlayer(24+gGame.dungeonLevel[gGame.currentKind]*3); }
+        else if(dist<0.85f&&dist>0.24f){ b.pos.x+=dx/dist*(0.055f+b.phase*0.018f)*dt; b.pos.z+=dz/dist*(0.055f+b.phase*0.018f)*dt; }
+        if(b.cooldown<=0&&dist<0.75f){b.cooldown=b.phase==2?2.0f:3.0f;b.telegraph=0.85f;gameMessage("%s prepara attacco ad area!",b.name);} }
+}
+// --- Disegno voxel attori ---
+static void voxBox(Vector3 base,float x,float y,float z,float sx,float sy,float sz,Color c){
+    DrawCube(Vector3{base.x+x,base.y+y,base.z+z},sx,sy,sz,c);
+}
+static void drawHero(Vector3 pos,float yaw,int hero,float walkPhase,bool attacking,bool ghost=false){
+    const HeroDef&h=HERO_DEFS[hero]; const GearSetDef&g=GEAR_SETS[gGame.equippedSet];
+    float s=0.011f; float bob=fabsf(sinf(walkPhase))*0.006f; Vector3 b={pos.x,pos.y+bob,pos.z};
+    float fx=sinf(yaw),fz=-cosf(yaw),rx=cosf(yaw),rz=sinf(yaw);
+    auto P=[&](float side,float up,float fwd){return Vector3{b.x+rx*side*s+fx*fwd*s,b.y+up*s,b.z+rz*side*s+fz*fwd*s};};
+    Color main=ghost?Color{h.main.r,h.main.g,h.main.b,150}:h.main;
+    float leg=sinf(walkPhase)*0.7f;
+    DrawCube(P(-1.1f,1.4f,leg),2*s,3*s,2*s,Color{58,48,62,255}); DrawCube(P(1.1f,1.4f,-leg),2*s,3*s,2*s,Color{58,48,62,255});
+    DrawCube(P(0,4.4f,0),4.2*s,3.4*s,2.6*s,g.primary); DrawCube(P(0,4.5f,1.45f),3.2*s,2.4*s,.5*s,g.accent);
+    DrawCube(P(-2.8f,5.2f,0),1.7*s,1.5*s,2.2*s,g.secondary); DrawCube(P(2.8f,5.2f,0),1.7*s,1.5*s,2.2*s,g.secondary);
+    float arm=attacking?-2.4f:sinf(walkPhase)*0.5f;
+    DrawCube(P(-2.9f,3.7f,-arm*.4f),1.4*s,3*s,1.4*s,main); DrawCube(P(2.9f,3.7f,arm),1.4*s,3*s,1.4*s,main);
+    DrawCube(P(0,7.2f,0),3.2*s,2.8*s,3*s,Color{232,184,144,255});
+    DrawCube(P(0,8.8f,0),3.7*s,1.2*s,3.5*s,g.primary); DrawCube(P(0,9.7f,-.4f),.8*s,1.5*s,2.8*s,g.accent);
+    DrawCube(P(-.8f,7.3f,1.55f),.45*s,.45*s,.2*s,Color{30,24,34,255}); DrawCube(P(.8f,7.3f,1.55f),.45*s,.45*s,.2*s,Color{30,24,34,255});
+    // Arma colorata dettagliata (reference) + scudo + talismano luminoso
+    float swing=attacking?2.2f:0.4f;
+    DrawCube(P(3.8f,4.8f,swing),.7*s,5.2*s,.7*s,g.accent); DrawCube(P(3.8f,7.6f,swing+.5f),1.1*s,1.4*s,.5*s,WHITE);
+    DrawCube(P(3.8f,2.4f,swing-.4f),1.6*s,.6*s,.6*s,g.secondary);
+    DrawCube(P(-3.9f,4.3f,.8f),.7*s,4.2*s,3.2*s,g.secondary); DrawCube(P(-4.35f,4.5f,.8f),.35*s,2.4*s,1.7*s,g.accent);
+    DrawCube(P(0,5.4f,1.85f),.9*s,.9*s,.35*s,h.accent);
+}
+static void drawEnemy(const Enemy&e,float time){
+    float s=e.elite?0.015f:0.011f; Vector3 b=e.pos; float bob=(e.type==2||e.type==6)?0.012f+sinf(time*3+e.phase)*0.006f:fabsf(sinf(time*5+e.phase))*0.004f; b.y+=bob;
+    Color c=e.type==0?Color{232,228,214,255}:e.type==1?Color{92,170,70,255}:e.type==2?Color{80,220,170,190}:e.type==3?Color{62,42,72,255}:e.type==4?Color{128,128,138,255}:e.type==5?Color{96,52,140,255}:e.type==6?Color{170,220,255,170}:Color{128,82,44,255};
+    if(e.type==2){ voxBox(b,0,2*s,0,5*s,4*s,5*s,c); voxBox(b,-1*s,2.6*s,2.6*s,.7*s,.7*s,.3*s,BLACK); voxBox(b,1*s,2.6*s,2.6*s,.7*s,.7*s,.3*s,BLACK); }
+    else if(e.type==3){ voxBox(b,0,2*s,0,5*s,2.6*s,4*s,c); for(int i=-1;i<=1;i+=2)for(int j=0;j<3;j++)voxBox(b,i*4*s,1*s,(j-1)*2*s,3*s,.6*s,.6*s,c); voxBox(b,0,3.6*s,1.8*s,1.4*s,1*s,.5*s,Color{255,70,70,255}); }
+    else if(e.type==7){ voxBox(b,0,2.2*s,0,5.5*s,4.4*s,4*s,c); voxBox(b,0,4.8*s,.6*s,5.8*s,1*s,4.4*s,Color{92,58,32,255}); for(int i=-2;i<=2;i++)voxBox(b,i*1.1f*s,3.7*s,2.2*s,.6*s,1.2*s,.4*s,WHITE); voxBox(b,0,2.8*s,2.2*s,1.2*s,1*s,.4*s,GOLD); }
+    else { float big=e.type==4?1.45f:1.0f; voxBox(b,-1.1f*s*big,1.3f*s,0,1.8f*s*big,2.8f*s,1.8f*s,c); voxBox(b,1.1f*s*big,1.3f*s,0,1.8f*s*big,2.8f*s,1.8f*s,c);
+        voxBox(b,0,4.3f*s,0,4.2f*s*big,3.4f*s,2.6f*s,e.type==5?Color{62,34,96,255}:c);
+        voxBox(b,-2.9f*s*big,4.2f*s,0,1.4f*s,3.4f*s,1.4f*s,c); voxBox(b,2.9f*s*big,4.2f*s,0,1.4f*s,3.4f*s,1.4f*s,c);
+        voxBox(b,0,7.1f*s,0,3.1f*s,2.8f*s,3*s,c);
+        if(e.type==1){voxBox(b,-2.6f*s,7.6f*s,0,2.4f*s,.6f*s,.6f*s,c);voxBox(b,2.6f*s,7.6f*s,0,2.4f*s,.6f*s,.6f*s,c);}
+        if(e.type==5){voxBox(b,0,8.8f*s,0,3.8f*s,1.2f*s,3.6f*s,Color{42,24,72,255});voxBox(b,3.8f*s,5*s,0,.6f*s,5*s,.6f*s,Color{150,100,60,255});voxBox(b,3.8f*s,7.8f*s,0,1.1f*s,1.1f*s,1.1f*s,Color{210,120,255,255});}
+        voxBox(b,-.8f*s,7.2f*s,1.55f*s,.5f*s,.5f*s,.25f*s,Color{255,60,60,255});voxBox(b,.8f*s,7.2f*s,1.55f*s,.5f*s,.5f*s,.25f*s,Color{255,60,60,255}); }
+    if(e.elite) voxBox(b,0,10.2f*s,0,1.2f*s,1.2f*s,1.2f*s,GOLD);
+    float f=std::clamp(e.hp/e.maxHp,0.0f,1.0f); voxBox(b,0,9.8f*s,0,4.4f*s,.35f*s,.2f*s,Color{30,20,28,220}); voxBox(b,-(1-f)*2.2f*s,9.85f*s,.12f*s,4.4f*s*f,.3f*s,.22f*s,Color{235,70,60,255});
+}
+static void drawBoss(float time){
+    if(!gGame.boss.active||!gGame.boss.alive)return; BossState&b=gGame.boss; float s=0.034f; Vector3 p=b.pos; p.y+=sinf(time*1.6f)*0.012f;
+    if(b.telegraph>0) DrawCircle3D(Vector3{p.x,CUBE_SIZE*1.2f,p.z},0.42f,Vector3{1,0,0},90,Color{255,60,50,255});
+    Color main=b.type==0?Color{238,230,220,255}:b.type==1?Color{128,134,148,255}:Color{96,200,235,255};
+    Color acc=b.type==0?Color{190,52,62,255}:b.type==1?Color{255,190,80,255}:Color{170,110,255,255};
+    voxBox(p,-1.4f*s,2*s,0,2.2f*s,4.5f*s,2.4f*s,main);voxBox(p,1.4f*s,2*s,0,2.2f*s,4.5f*s,2.4f*s,main);
+    voxBox(p,0,6.2f*s,0,6.5f*s,5.5f*s,4*s,main);voxBox(p,0,6.4f*s,2.15f*s,3.5f*s,3.5f*s,.6f*s,acc);
+    voxBox(p,-4.4f*s,6.5f*s,0,2.2f*s,6*s,2.2f*s,main);voxBox(p,4.4f*s,6.5f*s,0,2.2f*s,6*s,2.2f*s,main);
+    voxBox(p,0,10.3f*s,0,4.4f*s,4*s,4.2f*s,b.type==0?Color{238,196,164,255}:main);
+    voxBox(p,-1.1f*s,10.5f*s,2.2f*s,.7f*s,.7f*s,.3f*s,Color{255,50,50,255});voxBox(p,1.1f*s,10.5f*s,2.2f*s,.7f*s,.7f*s,.3f*s,Color{255,50,50,255});
+    if(b.type==0){ for(int side=-1;side<=1;side+=2)for(int i=0;i<6;i++)voxBox(p,side*(4.5f+i*1.55f)*s,(10.5f-i*.75f)*s,-1.5f*s,3.2f*s,(6-i)*.75f*s,.55f*s,i%2?Color{250,210,205,255}:WHITE);
+        DrawCircle3D(Vector3{p.x,p.y+13.2f*s,p.z},2.2f*s,Vector3{1,0,0},90,GOLD);
+        voxBox(p,5.8f*s,7*s,1*s,.9f*s,10*s,.9f*s,acc);voxBox(p,5.8f*s,12.5f*s,1*s,1.6f*s,2*s,.6f*s,WHITE); }
+    else if(b.type==1){ voxBox(p,-4.8f*s,9.6f*s,0,3.4f*s,1.8f*s,3.4f*s,Color{92,98,116,255});voxBox(p,4.8f*s,9.6f*s,0,3.4f*s,1.8f*s,3.4f*s,Color{92,98,116,255});voxBox(p,-4.8f*s,10.7f*s,0,1.2f*s,.7f*s,1.2f*s,acc);voxBox(p,4.8f*s,10.7f*s,0,1.2f*s,.7f*s,1.2f*s,acc);voxBox(p,0,12.6f*s,0,.7f*s,2.2f*s,.7f*s,acc);
+        voxBox(p,-6.2f*s,6*s,1.5f*s,.8f*s,8*s,5.5f*s,Color{92,98,116,255});voxBox(p,-6.7f*s,6.4f*s,1.5f*s,.4f*s,4*s,3*s,acc);
+        voxBox(p,6.2f*s,8*s,0,1*s,9*s,1*s,Color{92,64,40,255});voxBox(p,6.2f*s,12.8f*s,0,4.5f*s,3*s,3*s,main); }
+    else { for(int side=-1;side<=1;side+=2)for(int i=0;i<5;i++)voxBox(p,side*(4.5f+i*1.7f)*s,(10-i*.8f)*s,-1.8f*s,3.6f*s,(5-i)*.8f*s,.5f*s,i%2?acc:main);
+        voxBox(p,0,13*s,-.5f*s,1.2f*s,3.5f*s,1.2f*s,acc);voxBox(p,-2.4f*s,12.2f*s,0,.8f*s,2.6f*s,.8f*s,WHITE);voxBox(p,2.4f*s,12.2f*s,0,.8f*s,2.6f*s,.8f*s,WHITE);
+        for(int i=1;i<6;i++)voxBox(p,0,(5-i*.55f)*s,-(2.5f+i*1.5f)*s,(3.5f-i*.35f)*s,1.4f*s,1.8f*s,main); }
+    if(b.phase==2) voxBox(p,0,14.2f*s,0,1.6f*s,1.6f*s,1.6f*s,Color{255,60,50,255});
+}
+static void drawVillageLife(float time){
+    if(!gDetailVillageSpotOk)return; float gx=gDetailVillageSpot.x*CUBE_SIZE,gz=gDetailVillageSpot.y*CUBE_SIZE;
+    float gy=0; if(!groundHeightAtWorld(gx,gz,gy))return;
+    // Cantiere vivo: fondamenta -> muri -> tetto -> casa finita, NPC costruttori.
+    int stage=gGame.buildStage; float u=CUBE_SIZE;
+    Vector3 base={gx+18*u,gy,gz+10*u};
+    voxBox(base,0,.5f*u,0,16*u,1*u,12*u,Color{150,132,112,255});
+    int wallH=std::min(9,2+stage);
+    for(int x=-7;x<=7;x+=2){voxBox(base,x*u,wallH*u*.5f,-5.5f*u,1.8f*u,wallH*u,1*u,Color{226,205,175,255});voxBox(base,x*u,wallH*u*.5f,5.5f*u,1.8f*u,wallH*u,1*u,Color{226,205,175,255});}
+    for(int z=-5;z<=5;z+=2){voxBox(base,-7.5f*u,wallH*u*.5f,z*u,1*u,wallH*u,1.8f*u,Color{210,190,160,255});voxBox(base,7.5f*u,wallH*u*.5f,z*u,1*u,wallH*u,1.8f*u,Color{210,190,160,255});}
+    if(stage>=5)for(int i=0;i<5;i++)voxBox(base,0,(wallH+1+i)*u,0,(17-i*2.6f)*u,1*u,(13-i*1.8f)*u,i%2?Color{150,62,52,255}:Color{176,76,58,255});
+    if(stage>=8){voxBox(base,0,3*u,6.2f*u,3*u,6*u,.6f*u,Color{110,72,42,255});voxBox(base,-4*u,5*u,6.2f*u,2.4f*u,2.4f*u,.5f*u,Color{255,214,130,255});voxBox(base,4*u,5*u,6.2f*u,2.4f*u,2.4f*u,.5f*u,Color{255,214,130,255});}
+    for(int i=0;i<3;i++){ float a=time*.35f+i*2.1f; Vector3 np={base.x+cosf(a)*12*u,gy,base.z+sinf(a)*9*u};
+        drawHero(np,-a,i%4,time*6+i,false,true); }
+}
+static void drawGameActors(Vector3 playerPos,float playerVisualY,float yaw,float walkPhase,bool inDungeon){
+    Vector3 pp={playerPos.x,playerVisualY,playerPos.z};
+    if(inDungeon&&gGame.master){ for(int i=0;i<4;i++){ if(i==gGame.active)continue; float a=yaw+(i-1)*0.9f;
+        Vector3 fp={pp.x+sinf(a)*0.16f,pp.y,pp.z-cosf(a)*0.16f}; if(dungeonWalkableWorld(fp.x,fp.z))drawHero(fp,yaw,i,gGame.time*7+i,false); } }
+    drawHero(pp,yaw,gGame.active,walkPhase,gGame.attackTimer>0.12f);
+    if(inDungeon){ for(auto&e:gGame.enemies)if(e.alive&&hypotf(e.pos.x-pp.x,e.pos.z-pp.z)<1.5f)drawEnemy(e,gGame.time); drawBoss(gGame.time); }
+    else drawVillageLife(gGame.time);
+}
+// --- UI snella ---
+static void uiPanel(int x,int y,int w,int h){ DrawRectangle(x,y,w,h,Color{16,12,28,205}); DrawRectangleLines(x,y,w,h,Color{190,150,80,220}); }
+static void drawGameUI(bool inDungeon,bool nearVillage){
+    const HeroDef&h=HERO_DEFS[gGame.active]; HeroState&hs=gGame.heroes[gGame.active];
+    float maxHp=h.hp+(hs.level-1)*12;
+    for(int i=0;i<5;i++){ int filled=(hs.hp/maxHp*5)>i; DrawRectangle(28+i*34,28,26,22,filled?Color{235,70,80,255}:Color{70,44,58,255}); DrawRectangleLines(28+i*34,28,26,22,Color{255,220,190,255}); }
+    DrawText(TextFormat("%s Lv%d  %s",h.name,hs.level,h.element),28,58,24,WHITE);
+    DrawRectangle(28,88,220,8,Color{40,34,58,255}); DrawRectangle(28,88,(int)(220.0f*hs.xp/std::max(1,hs.level*100)),8,h.accent);
+    for(int i=0;i<4;i++){ int y=118+i*48; DrawRectangle(28,y,38,38,i==gGame.active?HERO_DEFS[i].accent:Color{42,36,62,220});
+        DrawText(TextFormat("%d",gGame.heroes[i].level),40,y+8,22,BLACK);
+        DrawText(i==gGame.active?"attivo":ORDER_NAMES[gGame.orders[i]],74,y+9,20,Color{235,228,255,255}); }
+    DrawText(TextFormat("Oro %d  Pozioni %d  Villaggio Lv%d",gGame.gold+gGame.runGold,gGame.potions,gGame.villageLevel),28,322,22,Color{255,224,150,255});
+    if(inDungeon)DrawText(TextFormat("%s Lv%d%s  Loot %d  Kill %d",dungeonKindName(gGame.currentKind),gGame.dungeonLevel[gGame.currentKind],gGame.master?"  MAESTRO":"",gGame.runGold,gGame.kills),560,28,26,Color{255,232,190,255});
+    else if(nearVillage)DrawText("Villaggio vivo - Y/V servizi",760,28,26,Color{255,232,190,255});
+    const char* acts[5]={"X attacco","Y abilita'","B roll","LB/RB party","A interagisci"};
+    for(int i=0;i<5;i++){int x=610+i*150;uiPanel(x,990,132,52);DrawText(acts[i],x+12,1005,20,WHITE);}
+    if(gGame.boss.active&&gGame.boss.alive){ DrawText(gGame.boss.name,760,76,34,Color{255,220,190,255});
+        DrawRectangle(560,118,800,14,Color{50,24,34,255});DrawRectangle(560,118,(int)(800*std::clamp(gGame.boss.hp/gGame.boss.maxHp,0.0f,1.0f)),14,Color{235,60,60,255});
+        for(int i=1;i<3;i++)DrawRectangle(560+i*266,114,3,22,WHITE); }
+    if(gGame.messageTimer>0){int tw=MeasureText(gGame.message,26);uiPanel(960-tw/2-18,850,tw+36,48);DrawText(gGame.message,960-tw/2,861,26,Color{255,238,200,255});}
+    if(gGame.menu==1){ uiPanel(330,60,1260,920); DrawText("SET 30 x 7 = 210 prop  (Tab chiudi, Invio equipaggia)",380,82,32,Color{255,224,150,255});
+        for(int i=0;i<30;i++){int col=i/15,row=i%15,x=380+col*610,y=132+row*48;const GearSetDef&g=GEAR_SETS[i];
+            if(i==gGame.menuSel)DrawRectangle(x-10,y-5,580,44,Color{72,52,110,255});
+            DrawRectangle(x,y,30,30,g.primary);DrawRectangle(x+7,y+7,16,16,g.accent);
+            DrawText(TextFormat("%s %d/7 %s",g.name,ownedPieces(i),g.rarity),x+42,y+2,22,i==gGame.equippedSet?GOLD:WHITE);}
+        const GearSetDef&g=GEAR_SETS[gGame.menuSel];
+        DrawText(TextFormat("%s | %s | %d oro | DMG %.0f DEF %.0f SPD %.1f CRIT %.0f MAG %.0f",g.type,g.material,g.price,g.dmg,g.def,g.spd,g.crit,g.mag),380,862,24,WHITE);
+        DrawText(TextFormat("Bonus 2: %s   4: %s   7: %s",g.bonus2,g.bonus4,g.bonus7),380,900,22,Color{190,230,255,255}); }
+    if(gGame.menu==2){ uiPanel(560,150,800,760); DrawText(TextFormat("VILLAGGIO Lv%d  cantiere %d/12",gGame.villageLevel,gGame.buildStage),620,190,36,Color{255,224,150,255});
+        const char* items[8]={"Fabbro: potenzia arma (80 oro+2 minerali)","Incantatore: incanta (100 oro+1 cristallo)","Mercante: vendi materiali extra","Cucina: pozione (2 funghi+1 carne)","Bacheca missioni","Cambia ordine compagno","Ordini raccolta ora (60%)","Chiudi"};
+        for(int i=0;i<8;i++){int y=270+i*68;if(i==gGame.menuSel)DrawRectangle(610,y-8,700,52,Color{72,52,110,255});DrawText(items[i],630,y,27,WHITE);}
+        DrawText(TextFormat("Oro %d  Funghi %d Carne %d Foglie %d Minerali %d Cristalli %d Essenze %d",gGame.gold,gGame.materials[0],gGame.materials[1],gGame.materials[2],gGame.materials[3],gGame.materials[4],gGame.materials[5]),610,835,23,Color{220,235,255,255}); }
+}
+
 int main(int argc, char** argv) {
     // Modalita' report: ./main.exe --bench [N] genera N mondi senza finestra,
     // scrive i report (percentuali, raggiungibilita', conteggi, tempi) ed esce.
@@ -7871,6 +8626,19 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--shot") == 0 && i + 1 < argc) autotestShot = argv[++i];
         else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) autotestFramesPrefix = argv[++i];
         else if (strcmp(argv[i], "--view") == 0 && i + 1 < argc) autotestView = argv[++i];
+        else if (strcmp(argv[i], "--env") == 0 && i + 1 < argc) {
+            const char* e = argv[++i]; gEnv.preset = true;
+            if (strcmp(e,"day")==0) { gEnv.dayT=0.25f; gEnv.weather=0; gEnv.season=1; }
+            else if (strcmp(e,"sunset")==0) { gEnv.dayT=0.50f; gEnv.weather=0; gEnv.season=2; }
+            else if (strcmp(e,"dawn")==0) { gEnv.dayT=0.02f; gEnv.weather=0; gEnv.season=0; }
+            else if (strcmp(e,"night")==0) { gEnv.dayT=0.75f; gEnv.weather=0; gEnv.season=1; }
+            else if (strcmp(e,"rain")==0) { gEnv.dayT=0.30f; gEnv.weather=1; gEnv.season=2; }
+            else if (strcmp(e,"snow")==0) { gEnv.dayT=0.28f; gEnv.weather=2; gEnv.season=3; }
+            else if (strcmp(e,"fog")==0) { gEnv.dayT=0.08f; gEnv.weather=3; gEnv.season=2; }
+            else if (strcmp(e,"spring")==0) { gEnv.dayT=0.22f; gEnv.weather=0; gEnv.season=0; }
+            else if (strcmp(e,"autumn")==0) { gEnv.dayT=0.38f; gEnv.weather=0; gEnv.season=2; }
+            else if (strcmp(e,"winter")==0) { gEnv.dayT=0.30f; gEnv.weather=2; gEnv.season=3; }
+        }
     }
     const bool autotest = autotestFrames > 0;
 
@@ -7992,6 +8760,18 @@ int main(int argc, char** argv) {
         } else if (strcmp(autotestView,"biometour")==0 && !gDungeonEntrances.empty()) {
             int idx=0; for(int i=0;i<(int)gDungeonEntrances.size();i++) if(gDungeonEntrances[i].kind==1) idx=i;
             spot=Vector2{gDungeonEntrances[idx].x,gDungeonEntrances[idx].z}; off=30.0f; haveSpot=true;
+        } else if (strncmp(autotestView,"aaa",3)==0) {
+            // Viste demo grafica AAA: preset ambiente + spot coerente
+            gEnv.preset = true;
+            if (strcmp(autotestView,"aaaday")==0) { gEnv.dayT=0.25f; gEnv.weather=0; gEnv.season=1; if(gDetailVillageSpotOk){spot=gDetailVillageSpot;off=34.f;haveSpot=true;} }
+            else if (strcmp(autotestView,"aaasunset")==0) { gEnv.dayT=0.50f; gEnv.weather=0; gEnv.season=2; if(gDetailVillageSpotOk){spot=gDetailVillageSpot;off=34.f;haveSpot=true;} }
+            else if (strcmp(autotestView,"aaanight")==0) { gEnv.dayT=0.75f; gEnv.weather=0; gEnv.season=1; if(gPortalSiteOk){spot=gPortalSite;off=36.f;haveSpot=true;} }
+            else if (strcmp(autotestView,"aaarain")==0) { gEnv.dayT=0.30f; gEnv.weather=1; gEnv.season=2; if(gDetailVillageSpotOk){spot=gDetailVillageSpot;off=34.f;haveSpot=true;} }
+            else if (strcmp(autotestView,"aaafog")==0) { gEnv.dayT=0.08f; gEnv.weather=3; gEnv.season=2; if(!gRuinClusters.empty()){spot=Vector2{gRuinClusters[0].x,gRuinClusters[0].z};off=40.f;haveSpot=true;} }
+            else if (strcmp(autotestView,"aaagiant")==0) { gEnv.dayT=0.36f; if(gGiantTreeOk){spot=gGiantTreeSpot;off=48.f;haveSpot=true;} }
+            else if (strcmp(autotestView,"aaariver")==0) { gEnv.dayT=0.28f; if(gRiverOk){spot=gRiverSpot;off=40.f;haveSpot=true;} }
+            else if (strcmp(autotestView,"aaaisland")==0) { gEnv.dayT=0.34f; gEnv.season=0; if(gIslandOk){spot=gIslandSpot;off=52.f;haveSpot=true;} }
+            printf("AAA_VIEW %s dayT=%.2f weather=%s season=%s spot=%.0f,%.0f have=%d\n", autotestView, gEnv.dayT, envWeatherName(gEnv.weather), envSeasonName(gEnv.season), spot.x, spot.y, haveSpot?1:0);
         } else if (strcmp(autotestView,"forestentrance")==0 || strcmp(autotestView,"mountainentrance")==0 || strcmp(autotestView,"celestialentrance")==0) {
             int want=strcmp(autotestView,"forestentrance")==0?1:(strcmp(autotestView,"mountainentrance")==0?2:3);
             for(auto&e:gDungeonEntrances) if(e.kind==want){spot=Vector2{e.x,e.z};off=30.0f;haveSpot=true;}
@@ -8013,6 +8793,18 @@ int main(int argc, char** argv) {
                 autotestSpotView = true;
             }
             autotestPropSpot = spot; autotestPropSpotOk = autotestSpotView;
+            if (!autotestSpotView) { // anelli crescenti attorno allo spot: fiume/isola
+                for (int ring = 28; ring <= 110 && !autotestSpotView; ring += 8)
+                    for (int a = 0; a < 16 && !autotestSpotView; a++) {
+                        float ang = (float)a * 0.3927f;
+                        int sx = (int)spot.x + (int)roundf(cosf(ang) * ring);
+                        int sz = (int)spot.y + (int)roundf(sinf(ang) * ring);
+                        if (sx < 4 || sx >= WORLD_X - 4 || sz < 4 || sz >= WORLD_Z - 4) continue;
+                        if (shapeMask[mapIdx(sx,sz)] < 0.84f || terrainTopBlock(sx,sz) != SLOPE) continue;
+                        if (pathMask[mapIdx(sx,sz)] > 0.02f) continue;
+                        startNode = Vector2{(float)sx,(float)sz}; autotestSpawnHeight = heightMap[mapIdx(sx,sz)]; autotestSpotView = true; autotestPropSpotOk = true;
+                    }
+            }
             printf("AUTOTEST_SPOT %s spot=%.0f,%.0f spawn=%.0f,%.0f ok=%d scatter=%d\n",
                    autotestView, spot.x, spot.y, startNode.x, startNode.y,
                    autotestSpotView ? 1 : 0, (int)gScatter.size());
@@ -8146,6 +8938,7 @@ int main(int argc, char** argv) {
     float surfaceReturnYaw = player.yaw;
     float transitionFade = 0.0f;
     int dungeonLootCount = 0;
+    initGame(seed); loadGame(autotest);
     // Tour gameplay dungeon articolato: percorso camminato continuo (niente
     // teletrasporti), usato per registrare la demo video richiesta.
     const bool articulatedTour = autotest && autotestView &&
@@ -8164,7 +8957,9 @@ int main(int argc, char** argv) {
         if (entranceIndex < 0 || entranceIndex >= (int)gDungeonEntrances.size()) return;
         surfaceReturnPos = player.position; surfaceReturnYaw = player.yaw;
         dungeonEntranceIndex = entranceIndex;
-        generateDungeon(seed ^ (0xd06e07u + (uint32_t)entranceIndex * 7919u), gDungeonEntrances[entranceIndex].kind);
+        int _kind=gDungeonEntrances[entranceIndex].kind; int _lvl=gGame.dungeonLevel[_kind];
+        generateDungeon(seed ^ (0xd06e07u + (uint32_t)entranceIndex * 7919u) ^ (uint32_t)(_lvl*104729), _kind);
+        spawnDungeonActors(_kind,_lvl,(_lvl%5)==0);
         for (Mesh& m : dungeonMeshes) UnloadMesh(m);
         dungeonMeshes = buildDungeonMeshes();
         inDungeon = true;
@@ -8174,6 +8969,9 @@ int main(int argc, char** argv) {
                surfaceReturnPos.x / CUBE_SIZE, surfaceReturnPos.z / CUBE_SIZE); fflush(stdout);
     };
     auto exitDungeon = [&]() {
+        bool _completed = gGame.objectiveDone || dungeonLootCount>0;
+        if(inDungeon) finishDungeonRun(_completed,false,autotest);
+        dungeonLootCount=0;
         inDungeon = false; player.position = surfaceReturnPos; player.yaw = surfaceReturnYaw;
         player.velocity = {0,0}; transitionFade = 1.0f;
         printf("DUNGEON_EXIT entrance=%d loot=%d\n", dungeonEntranceIndex, dungeonLootCount); fflush(stdout);
@@ -8182,16 +8980,30 @@ int main(int argc, char** argv) {
         strcmp(autotestView,"lens")==0 || strcmp(autotestView,"lensforest")==0 ||
         strcmp(autotestView,"lensmountain")==0 || strcmp(autotestView,"lenscastle")==0 ||
         strcmp(autotestView,"lensmove")==0 ||
-        strcmp(autotestView,"forestdungeon")==0 || strcmp(autotestView,"mountaindungeon")==0 || (strcmp(autotestView,"celestialdungeon")==0||(strcmp(autotestView,"voidcastle")==0||strcmp(autotestView,"voidbridge")==0||strcmp(autotestView,"voidpiazza")==0||strcmp(autotestView,"voidhall")==0||strcmp(autotestView,"articulatedtour")==0)))
+        strncmp(autotestView,"demo",4)==0 || strcmp(autotestView,"forestdungeon")==0 || strcmp(autotestView,"mountaindungeon")==0 || (strcmp(autotestView,"celestialdungeon")==0||(strcmp(autotestView,"voidcastle")==0||strcmp(autotestView,"voidbridge")==0||strcmp(autotestView,"voidpiazza")==0||strcmp(autotestView,"voidhall")==0||strcmp(autotestView,"articulatedtour")==0)))
         && !gDungeonEntrances.empty()) {
-        int wantKind = (strcmp(autotestView,"forestdungeon")==0||strcmp(autotestView,"lensforest")==0)?1:((strcmp(autotestView,"mountaindungeon")==0||strcmp(autotestView,"lensmountain")==0)?2:((strcmp(autotestView,"celestialdungeon")==0||(strcmp(autotestView,"voidcastle")==0||strcmp(autotestView,"voidbridge")==0||strcmp(autotestView,"voidpiazza")==0||strcmp(autotestView,"voidhall")==0||strcmp(autotestView,"articulatedtour")==0||strcmp(autotestView,"lenscastle")==0||strcmp(autotestView,"lensmove")==0))?3:0));
+        int wantKind = (strcmp(autotestView,"demotempo")==0)?4:((strcmp(autotestView,"demoboss")==0)?3:((strcmp(autotestView,"forestdungeon")==0||strcmp(autotestView,"lensforest")==0)?1:((strcmp(autotestView,"mountaindungeon")==0||strcmp(autotestView,"lensmountain")==0)?2:((strcmp(autotestView,"celestialdungeon")==0||(strcmp(autotestView,"voidcastle")==0||strcmp(autotestView,"voidbridge")==0||strcmp(autotestView,"voidpiazza")==0||strcmp(autotestView,"voidhall")==0||strcmp(autotestView,"articulatedtour")==0||strcmp(autotestView,"lenscastle")==0||strcmp(autotestView,"lensmove")==0))?3:0))));
         int entranceIdx=0;
         for(int i=0;i<(int)gDungeonEntrances.size();i++) if(gDungeonEntrances[i].kind==wantKind) entranceIdx=i;
         player.position = {gDungeonEntrances[entranceIdx].x * CUBE_SIZE,
                            (float)(gDungeonEntrances[entranceIdx].baseY + 2) * CUBE_SIZE,
                            gDungeonEntrances[entranceIdx].z * CUBE_SIZE};
         enterDungeon(entranceIdx);
-        if (wantKind>0 && !articulatedTour) player.position = {gDunPool.x*CUBE_SIZE,CUBE_SIZE,(gDunPool.y+8.0f)*CUBE_SIZE};
+        if (strncmp(autotestView,"demo",4)==0) {
+            if(strcmp(autotestView,"demoboss")==0||strcmp(autotestView,"demotour")==0){
+                gGame.dungeonLevel[wantKind]=5; spawnDungeonActors(wantKind,5,true);
+                player.position={gDunAltar.x*CUBE_SIZE,CUBE_SIZE,(gDunAltar.y+17.0f)*CUBE_SIZE};
+                if(gGame.boss.active)gGame.boss.pos={gDunAltar.x*CUBE_SIZE,CUBE_SIZE,gDunAltar.y*CUBE_SIZE};
+                gGame.attackTimer=0.3f;
+            } else if(strcmp(autotestView,"demogear")==0){ gGame.menu=1; gGame.menuSel=17; for(int i=0;i<7;i++)gGame.owned[17][i]=true; }
+            else if(strcmp(autotestView,"demovillage")==0){ /* handled below surface */ }
+            else { // democombat / demotempo: nemici vicini allo spawn
+                player.position={gDunSpawn.x*CUBE_SIZE,CUBE_SIZE,gDunSpawn.y*CUBE_SIZE};
+                for(int i=0;i<std::min(6,(int)gGame.enemies.size());i++){float a=i*1.05f;gGame.enemies[i].pos={player.position.x+sinf(a)*0.17f,CUBE_SIZE,player.position.z-cosf(a)*0.17f};gGame.enemies[i].type=i%8;}
+                gGame.attackTimer=0.3f;
+            }
+        }
+        if (wantKind>0 && !articulatedTour && strncmp(autotestView,"demo",4)!=0) player.position = {gDunPool.x*CUBE_SIZE,CUBE_SIZE,(gDunPool.y+8.0f)*CUBE_SIZE};
         if (strcmp(autotestView,"voidbridge")==0) player.position={gDunBridgeSpot.x*CUBE_SIZE,CUBE_SIZE,gDunBridgeSpot.y*CUBE_SIZE};
         if (strcmp(autotestView,"voidpiazza")==0) player.position={(gDunPool.x-7.0f)*CUBE_SIZE,CUBE_SIZE,(gDunPool.y+8.0f)*CUBE_SIZE};
         if (strcmp(autotestView,"voidhall")==0) player.position={(gDunAltar.x-4.0f)*CUBE_SIZE,CUBE_SIZE,(gDunAltar.y+6.0f)*CUBE_SIZE};
@@ -8225,12 +9037,17 @@ int main(int argc, char** argv) {
         }
     }
 
+    if(autotest&&autotestView&&strcmp(autotestView,"demovillage")==0){
+        inDungeon=false; gGame.menu=2; gGame.buildStage=7;
+        if(gDetailVillageSpotOk){ float gy=0; float vx=gDetailVillageSpot.x*CUBE_SIZE,vz=gDetailVillageSpot.y*CUBE_SIZE; groundHeightAtWorld(vx,vz,gy);
+            player.position={vx,gy,vz}; surfaceReturnPos=player.position; }
+    }
     // Camera isometrica: inclinazione fissa e yaw indipendente dal player.
     // Il movimento e' relativo alla camera, come in un dungeon isometrico;
     // il personaggio ruota verso la direzione in cui si muove.
     float cameraYaw = CAMERA_INITIAL_YAW;
     bool propCloseView = autotest && autotestView &&
-        (strcmp(autotestView,"village")==0 || strcmp(autotestView,"grove")==0 ||
+        (strncmp(autotestView,"aaa",3)==0 || strcmp(autotestView,"village")==0 || strcmp(autotestView,"grove")==0 ||
          strcmp(autotestView,"ruins")==0 || strcmp(autotestView,"portal")==0 ||
          strcmp(autotestView,"house")==0 || strcmp(autotestView,"stall")==0 ||
          strcmp(autotestView,"well")==0 || strcmp(autotestView,"tent")==0 ||
@@ -8238,13 +9055,15 @@ int main(int argc, char** argv) {
          strcmp(autotestView,"arch")==0 || strcmp(autotestView,"altar")==0 ||
          strcmp(autotestView,"mine")==0 || strcmp(autotestView,"portalclose")==0 ||
          strcmp(autotestView,"garden")==0 || strcmp(autotestView,"ruinsentrance")==0 || strcmp(autotestView,"dungeontour")==0 || strcmp(autotestView,"biometour")==0 || strcmp(autotestView,"forestentrance")==0 || strcmp(autotestView,"mountainentrance")==0 || strcmp(autotestView,"celestialentrance")==0);
-    float cameraDistance = inDungeon ? 1.85f :
+    float cameraDistance = (autotest&&autotestView&&(strcmp(autotestView,"demoboss")==0||strcmp(autotestView,"demotour")==0)) ? 2.65f : (inDungeon ? 1.85f :
         ((autotest && autotestView && strcmp(autotestView, "cave") == 0)
         ? 0.85f : (propCloseView ? ((strcmp(autotestView,"village")==0||strcmp(autotestView,"grove")==0||
                                      strcmp(autotestView,"ruins")==0||strcmp(autotestView,"portal")==0)
-                                    ? 2.0f : 1.05f) : CAMERA_INITIAL_DISTANCE));
+                                    ? 2.0f : ((strncmp(autotestView,"aaa",3)==0) ? ((strcmp(autotestView,"aaagiant")==0) ? 3.4f : ((strcmp(autotestView,"aaaisland")==0) ? 2.9f : 2.2f)) : 1.05f)) : CAMERA_INITIAL_DISTANCE)));
     Vector3 cameraTarget = { player.position.x, player.position.y + PLAYER_CUBE_SIZE, player.position.z };
-    if (!inDungeon && propCloseView && autotestPropSpotOk && strcmp(autotestView,"biometour")!=0 && strcmp(autotestView,"dungeontour")!=0) {
+    if (!inDungeon && autotest && autotestView && strcmp(autotestView,"aaaisland")==0 && gIslandOk) {
+        cameraTarget = { gIslandSpot.x * CUBE_SIZE, (float)gIslandTopY * CUBE_SIZE, gIslandSpot.y * CUBE_SIZE };
+    } else if (!inDungeon && propCloseView && autotestPropSpotOk && strcmp(autotestView,"biometour")!=0 && strcmp(autotestView,"dungeontour")!=0) {
         // Close-up prop: camera centrata sulla prop, player resta in scena
         cameraTarget = { autotestPropSpot.x * CUBE_SIZE,
                          player.position.y + 7.0f * CUBE_SIZE,
@@ -8326,6 +9145,16 @@ int main(int argc, char** argv) {
             dt = std::min(dt, 1.0f / 30.0f);
         }
 
+        // Ambiente AAA: ciclo lento se non preset; F2 ora, F3 meteo, F4 stagione
+        if (!gEnv.preset && !autotest) {
+            gEnv.dayT = fmodf(gEnv.dayT + dt / 300.0f, 1.0f); // ciclo 5 minuti
+            gEnv.windAngle += dt * 0.004f;
+            gEnv.windStrength = 0.8f + 0.45f * (0.5f + 0.5f * sinf((float)GetTime() * 0.05f));
+            if (gEnv.weather == 3) gEnv.windStrength *= 1.5f;
+        }
+        if (IsKeyPressed(KEY_F2)) { const float hrs[4]={0.02f,0.25f,0.50f,0.75f}; int cur=0; for(int i=0;i<4;i++) if(fabsf(gEnv.dayT-hrs[i])<0.06f) cur=i; gEnv.dayT=hrs[(cur+1)%4]; gEnv.preset=true; }
+        if (IsKeyPressed(KEY_F3)) { gEnv.weather=(gEnv.weather+1)%4; gEnv.preset=true; }
+        if (IsKeyPressed(KEY_F4)) { gEnv.season=(gEnv.season+1)%4; gEnv.preset=true; }
         // F1: passa dai colori artistici ai colori tecnici (rosso/verde/giallo) e viceversa
         if (IsKeyPressed(KEY_F1)) {
             gDebugZoneColors = !gDebugZoneColors;
@@ -8365,7 +9194,7 @@ int main(int argc, char** argv) {
 
         // Autotest: avanti con leggera curva e rotazione camera, come un
         // giocatore che esplora. Stesso input in ogni confronto prima/dopo.
-        if (autotest && autotestView && (propCloseView || strcmp(autotestView, "cave") == 0 || strcmp(autotestView, "grove") == 0 || strcmp(autotestView, "ruins") == 0 || strcmp(autotestView, "bridge") == 0 || strcmp(autotestView, "water") == 0 || strcmp(autotestView, "village") == 0 || strcmp(autotestView, "portal") == 0 || strcmp(autotestView, "edge") == 0 || strcmp(autotestView,"ruinsentrance")==0 || strcmp(autotestView,"dungeontour")==0 || strcmp(autotestView,"biometour")==0 || strcmp(autotestView,"forestentrance")==0 || strcmp(autotestView,"mountainentrance")==0 || strcmp(autotestView,"celestialentrance")==0 || strcmp(autotestView,"dungeon")==0 || strcmp(autotestView,"dungeonloot")==0 || strncmp(autotestView,"lens",4)==0 || strcmp(autotestView,"forestdungeon")==0 || strcmp(autotestView,"mountaindungeon")==0 || (strcmp(autotestView,"celestialdungeon")==0||(strcmp(autotestView,"voidcastle")==0||strcmp(autotestView,"voidbridge")==0||strcmp(autotestView,"voidpiazza")==0||strcmp(autotestView,"voidhall")==0||strcmp(autotestView,"articulatedtour")==0)))) {
+        if (autotest && autotestView && (propCloseView || strcmp(autotestView, "cave") == 0 || strcmp(autotestView, "grove") == 0 || strcmp(autotestView, "ruins") == 0 || strcmp(autotestView, "bridge") == 0 || strcmp(autotestView, "water") == 0 || strcmp(autotestView, "village") == 0 || strcmp(autotestView, "portal") == 0 || strcmp(autotestView, "edge") == 0 || strcmp(autotestView,"ruinsentrance")==0 || strcmp(autotestView,"dungeontour")==0 || strcmp(autotestView,"biometour")==0 || strcmp(autotestView,"forestentrance")==0 || strcmp(autotestView,"mountainentrance")==0 || strcmp(autotestView,"celestialentrance")==0 || strncmp(autotestView,"aaa",3)==0 || strncmp(autotestView,"demo",4)==0 || strcmp(autotestView,"dungeon")==0 || strcmp(autotestView,"dungeonloot")==0 || strncmp(autotestView,"lens",4)==0 || strcmp(autotestView,"forestdungeon")==0 || strcmp(autotestView,"mountaindungeon")==0 || (strcmp(autotestView,"celestialdungeon")==0||(strcmp(autotestView,"voidcastle")==0||strcmp(autotestView,"voidbridge")==0||strcmp(autotestView,"voidpiazza")==0||strcmp(autotestView,"voidhall")==0||strcmp(autotestView,"articulatedtour")==0)))) {
             leftX = 0.0f; leftY = 0.0f; rightX = 0.0f; // viste spot: fermo, animano acqua/vento
         } else if (autotest) {
             // Giro circolare attorno allo spawn: resta nella zona leggibile
@@ -8401,7 +9230,7 @@ int main(int argc, char** argv) {
                     static char promptBuf[96];
                     snprintf(promptBuf,sizeof(promptBuf),"F: entra - %s",dungeonKindName(gDungeonEntrances[i].kind));
                     interactPrompt = promptBuf;
-                    if (IsKeyPressed(KEY_F)) { enterDungeon(i); smoothedTarget = player.position; playerVisualY = player.position.y; }
+                    if (IsKeyPressed(KEY_F)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_DOWN)) { enterDungeon(i); smoothedTarget = player.position; playerVisualY = player.position.y; }
                     break;
                 }
             }
@@ -8411,7 +9240,7 @@ int main(int argc, char** argv) {
             float ddoor = hypotf(pcx - gDunDoorX, pcz - gDunDoorZ);
             if (dexit < 8.0f) {
                 interactPrompt = "F: torna in superficie";
-                if (IsKeyPressed(KEY_F)) { exitDungeon(); smoothedTarget = player.position; playerVisualY = player.position.y; }
+                if (IsKeyPressed(KEY_F)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_DOWN)) { exitDungeon(); smoothedTarget = player.position; playerVisualY = player.position.y; }
             } else if (!gDunDoorOpen && ddoor < 7.0f) {
                 interactPrompt = "F: apri la porta del tesoro";
                 if (IsKeyPressed(KEY_F)) {
@@ -8423,11 +9252,27 @@ int main(int argc, char** argv) {
             } else {
                 for (auto& loot : gDunLoot) if (!loot.taken && hypotf(pcx-loot.x,pcz-loot.z)<6.0f) {
                     interactPrompt = "F: apri la cassa";
-                    if (IsKeyPressed(KEY_F)) { loot.taken=true; dungeonLootCount++;
+                    if (IsKeyPressed(KEY_F)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_DOWN)) { loot.taken=true; dungeonLootCount++;
+                        gGame.runGold+=60+gGame.dungeonLevel[gGame.currentKind]*15; gGame.runMaterials[gameRand()%6]+=2;
+                        awardGearPiece((gGame.currentKind*6+dungeonLootCount)%30,gameRand()%7,true);
+                        if(dungeonLootCount>=2)gGame.objectiveDone=true;
                         printf("DUNGEON_LOOT count=%d\n", dungeonLootCount); fflush(stdout); }
                     break;
                 }
             }
+        }
+        {
+            bool nearVillage=false;
+            if(!inDungeon&&gDetailVillageSpotOk){float dx=player.position.x/CUBE_SIZE-gDetailVillageSpot.x,dz=player.position.z/CUBE_SIZE-gDetailVillageSpot.y;nearVillage=dx*dx+dz*dz<42*42;}
+            if(autotest&&autotestView&&strcmp(autotestView,"demotour")==0){
+                if(autotestFrame==70){gGame.menu=1;gGame.menuSel=17;}
+                if(autotestFrame==130){gGame.menu=0;playerAttack(player.position,player.yaw,true);}
+                if(autotestFrame==190){gGame.active=(gGame.active+1)%4;gameMessage("Switch Piano Maestro: %s",HERO_DEFS[gGame.active].name);}
+                if(autotestFrame==250&&gGame.boss.active){gGame.boss.hp=gGame.boss.maxHp*0.25f;}
+            }
+            updateGame(dt,player.position,player.yaw,inDungeon,nearVillage,autotest);
+            if(gGame.menu!=0){leftX=0;leftY=0;rightX=0;}
+            if(gGame.playerDead){ gGame.playerDead=false; finishDungeonRun(false,true,autotest); dungeonLootCount=0; inDungeon=false; player.position=surfaceReturnPos; player.velocity={0,0}; smoothedTarget=player.position; playerVisualY=player.position.y; }
         }
         // Tour biomi: superficie/ingresso/interno per forestale, montano, celeste.
         if (autotest && autotestView && strcmp(autotestView,"biometour")==0) {
@@ -8707,10 +9552,12 @@ int main(int argc, char** argv) {
             (forwardZ * forwardInput + rightDirZ * strafeInput) * PLAYER_MOVE_SPEED
         };
         // Limito la velocita' massima anche in diagonale
+        if(gGame.rollTimer>0){targetVelocity.x*=1.9f;targetVelocity.y*=1.9f;}
         float targetSpeed = hypotf(targetVelocity.x, targetVelocity.y);
-        if (targetSpeed > PLAYER_MOVE_SPEED) {
-            targetVelocity.x *= PLAYER_MOVE_SPEED / targetSpeed;
-            targetVelocity.y *= PLAYER_MOVE_SPEED / targetSpeed;
+        float _maxSpeed=PLAYER_MOVE_SPEED*(gGame.rollTimer>0?1.9f:1.0f)*HERO_DEFS[gGame.active].spd;
+        if (targetSpeed > _maxSpeed) {
+            targetVelocity.x *= _maxSpeed / targetSpeed;
+            targetVelocity.y *= _maxSpeed / targetSpeed;
         }
         // Accelerazione morbida verso la velocita' desiderata (e frenata morbida)
         float accelBlend = 1.0f - expf(-PLAYER_ACCEL_RATE * dt);
@@ -8791,10 +9638,13 @@ int main(int argc, char** argv) {
         if (fabsf(player.position.y - playerVisualY) > 0.25f) playerVisualY = player.position.y;
 
         cameraTarget = { player.position.x, playerVisualY + PLAYER_CUBE_SIZE, player.position.z };
-        if (!inDungeon && propCloseView && autotestPropSpotOk && strcmp(autotestView,"biometour")!=0 && strcmp(autotestView,"dungeontour")!=0) {
-            cameraTarget = { autotestPropSpot.x * CUBE_SIZE,
-                             player.position.y + 7.0f * CUBE_SIZE,
-                             autotestPropSpot.y * CUBE_SIZE };
+        if (!inDungeon && autotest && autotestView && strcmp(autotestView,"aaaisland")==0 && gIslandOk) {
+            cameraTarget = { gIslandSpot.x * CUBE_SIZE, (float)gIslandTopY * CUBE_SIZE, gIslandSpot.y * CUBE_SIZE };
+        } else if (!inDungeon && propCloseView && autotestPropSpotOk && strcmp(autotestView,"biometour")!=0 && strcmp(autotestView,"dungeontour")!=0) {
+            float ty = player.position.y + 7.0f * CUBE_SIZE;
+            if (strcmp(autotestView,"aaagiant")==0) ty += 10.0f * CUBE_SIZE;
+            
+            cameraTarget = { autotestPropSpot.x * CUBE_SIZE, ty, autotestPropSpot.y * CUBE_SIZE };
         }
         float targetBlendXZ = 1.0f - expf(-10.0f * dt);
         float targetBlendY  = 1.0f - expf(-6.0f * dt);
@@ -8946,20 +9796,57 @@ int main(int argc, char** argv) {
                 SetShaderValue(fogShader, fogTimeLoc, &shaderTime, SHADER_UNIFORM_FLOAT);
         }
 
+        // Ambiente: fattori ora/meteo condivisi da shader, cielo e overlay
+        float envAlt = sinf(gEnv.dayT * 6.2831853f);
+        float envDay = std::clamp(envAlt * 1.6f, 0.0f, 1.0f);
+        float envNight = std::clamp(-envAlt * 1.8f, 0.0f, 1.0f);
+        float envDusk = std::clamp(1.0f - fabsf(envAlt) * 2.6f, 0.0f, 1.0f);
         if (fogShader.id != 0) {
             float fd = inDungeon ? (gDunKind==1?0.007f:(gDunKind==2?0.010f:(gDunKind==3?0.0085f:0.012f))) : FOG_DISTANCE_DENSITY;
+            if (!inDungeon && gEnv.weather==1) fd *= 1.45f;
+            if (!inDungeon && gEnv.weather==2) fd *= 1.25f;
+            if (!inDungeon && gEnv.weather==3) fd *= 2.3f;
             float ft = inDungeon ? -10.0f : FOG_TOP_Y;
             SetShaderValue(fogShader, GetShaderLocation(fogShader, "fogDensity"), &fd, SHADER_UNIFORM_FLOAT);
             SetShaderValue(fogShader, GetShaderLocation(fogShader, "fogTop"), &ft, SHADER_UNIFORM_FLOAT);
             float ls = (inDungeon && gDunKind==3) ? 0.32f : 0.58f;
+            if (!inDungeon) ls += envNight * 0.42f + envDusk * 0.18f; // lanterne protagoniste di notte
             SetShaderValue(fogShader, GetShaderLocation(fogShader, "lightScale"), &ls, SHADER_UNIFORM_FLOAT);
+            // Palette dungeon per bioma + fog superficie da ora/meteo
             float fc[3] = { 92.0f/255.0f, 62.0f/255.0f, 128.0f/255.0f };
+            if (inDungeon && gDunKind==1) { fc[0]=54.0f/255.0f; fc[1]=86.0f/255.0f; fc[2]=58.0f/255.0f; }
+            if (inDungeon && gDunKind==2) { fc[0]=96.0f/255.0f; fc[1]=78.0f/255.0f; fc[2]=64.0f/255.0f; }
+            if (inDungeon && gDunKind==0) { fc[0]=70.0f/255.0f; fc[1]=52.0f/255.0f; fc[2]=110.0f/255.0f; }
             if (inDungeon && gDunKind==3) { fc[0]=52.0f/255.0f; fc[1]=34.0f/255.0f; fc[2]=86.0f/255.0f; }
+            if (!inDungeon) {
+                fc[0] = (92.0f + envDay*58.0f + envDusk*110.0f - envNight*34.0f)/255.0f;
+                fc[1] = (62.0f + envDay*66.0f + envDusk*36.0f - envNight*22.0f)/255.0f;
+                fc[2] = (128.0f + envDay*52.0f - envDusk*34.0f - envNight*30.0f)/255.0f;
+                if (gEnv.weather==1||gEnv.weather==3) { fc[0]=104.0f/255.0f; fc[1]=102.0f/255.0f; fc[2]=128.0f/255.0f; }
+            }
             SetShaderValue(fogShader, GetShaderLocation(fogShader, "fogColor"), fc, SHADER_UNIFORM_VEC3);
+            float sunCol[3] = { 0.34f + envDay*0.78f + envDusk*0.30f, 0.38f + envDay*0.68f + envDusk*0.08f, 0.62f + envDay*0.42f - envDusk*0.20f };
+            if (inDungeon) { sunCol[0]=0.85f; sunCol[1]=0.82f; sunCol[2]=0.90f; }
+            SetShaderValue(fogShader, GetShaderLocation(fogShader, "sunColor"), sunCol, SHADER_UNIFORM_VEC3);
+            float amb[3] = { 1.02f - envNight*0.58f + envDusk*0.04f, 1.0f - envNight*0.56f, 1.02f - envNight*0.34f };
+            if (!inDungeon && (gEnv.weather==1||gEnv.weather==3)) { amb[0]*=0.82f; amb[1]*=0.85f; amb[2]*=0.92f; }
+            if (inDungeon) { amb[0]=1.0f; amb[1]=1.0f; amb[2]=1.0f; }
+            SetShaderValue(fogShader, GetShaderLocation(fogShader, "ambientTint"), amb, SHADER_UNIFORM_VEC3);
+            SetShaderValue(scatterShader, GetShaderLocation(scatterShader, "ambientTint"), amb, SHADER_UNIFORM_VEC3);
+            float seasonF = (float)gEnv.season;
+            SetShaderValue(fogShader, GetShaderLocation(fogShader, "season"), &seasonF, SHADER_UNIFORM_FLOAT);
+            float sat = inDungeon ? 1.08f : (1.02f + envDay*0.08f + envDusk*0.05f - envNight*0.10f - ((gEnv.weather==1||gEnv.weather==3)?0.22f:0.0f));
+            SetShaderValue(fogShader, GetShaderLocation(fogShader, "saturation"), &sat, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(scatterShader, GetShaderLocation(scatterShader, "saturation"), &sat, SHADER_UNIFORM_FLOAT);
+            float wind[2] = { cosf(gEnv.windAngle)*gEnv.windStrength, sinf(gEnv.windAngle)*gEnv.windStrength };
+            SetShaderValue(fogShader, GetShaderLocation(fogShader, "windVec"), wind, SHADER_UNIFORM_VEC2);
+            SetShaderValue(scatterShader, GetShaderLocation(scatterShader, "windVec"), wind, SHADER_UNIFORM_VEC2);
         }
         // Sole lento dinamico + shadow map morbida (PCF nello shader)
-        float sunAngle = 0.7f + (autotest ? (float)autotestFrame*(articulatedTour?3.0f:1.0f)/60.0f : (float)GetTime()) * 0.01f;
-        Vector3 sunDir = Vector3Normalize(Vector3{ cosf(sunAngle)*0.72f, 0.62f, sinf(sunAngle)*0.55f });
+        float sunAngle = gEnv.dayT * 6.2831853f;
+        Vector3 sunDir = inDungeon
+            ? Vector3Normalize(Vector3{ cosf(0.7f)*0.72f, 0.62f, sinf(0.7f)*0.55f })
+            : Vector3Normalize(Vector3{ cosf(sunAngle)*0.78f, std::max(0.14f, sinf(sunAngle))*0.85f + 0.10f, sinf(sunAngle*0.7f)*0.45f });
         if (fogSunLoc >= 0) { float sd[3]={sunDir.x,sunDir.y,sunDir.z};
             SetShaderValue(fogShader, fogSunLoc, sd, SHADER_UNIFORM_VEC3); }
         if (scatterTimeLoc >= 0) { float t=autotest ? (float)autotestFrame*(articulatedTour?3.0f:1.0f)/60.0f : (float)GetTime();
@@ -9001,7 +9888,7 @@ int main(int argc, char** argv) {
             SetShaderValue(fogShader, fogShadowEnabledLoc, &en, SHADER_UNIFORM_INT); }
         BeginTextureMode(renderTarget);
             ClearBackground(BLACK); // pulisce anche il depth del render target
-            drawVoidGradient(inDungeon && gDunKind==3);
+            drawVoidGradient(inDungeon && gDunKind==3, autotest ? (float)autotestFrame/60.0f : (float)GetTime());
 
             // --- Lente occlusione: attiva solo se un raggio camera->player
             // (piedi/busto/testa) colpisce un solido; forza ammorbidita.
@@ -9051,6 +9938,13 @@ int main(int argc, char** argv) {
                         drawnVerticesLastFrame = gDunVertices + gDunCloudVertices;
                     }
                     for (size_t mi = 0; mi < dungeonMeshes.size(); mi++) {
+                        if (!lensOnly && mi < gDunMeshBounds.size()) { // culling dungeon: solo mesh vicine
+                            const DunMeshBounds& b = gDunMeshBounds[mi];
+                            float qx = std::clamp(player.position.x, b.minX, b.maxX);
+                            float qz = std::clamp(player.position.z, b.minZ, b.maxZ);
+                            float ndx = qx - player.position.x, ndz = qz - player.position.z;
+                            if (ndx * ndx + ndz * ndz > 3.6f * 3.6f) continue;
+                        }
                         if (lensOnly && mi < gDunMeshBounds.size()) {
                             const DunMeshBounds& b = gDunMeshBounds[mi];
                             float qx = std::clamp(player.position.x, b.minX, b.maxX);
@@ -9173,11 +10067,7 @@ int main(int argc, char** argv) {
               drawScene(false); // pass opaco: la lente scava il nucleo nel foreground
                 // Personaggio: due cubi blu impilati, uno sopra l'altro,
                 // ognuno grande il doppio di un cubo della terra
-                Vector3 bottomCubeCenter = { player.position.x, playerVisualY + PLAYER_CUBE_SIZE * 0.5f, player.position.z };
-                Vector3 topCubeCenter    = { player.position.x, playerVisualY + PLAYER_CUBE_SIZE * 1.5f, player.position.z };
-                DrawCube(bottomCubeCenter, PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, Color{36,92,104,255});
-                DrawCube(topCubeCenter,    PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, Color{196,72,44,255});
-                DrawCubeWires(topCubeCenter, PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, PLAYER_CUBE_SIZE, Color{70,34,24,255});
+                drawGameActors(player.position,playerVisualY,player.yaw,(float)GetTime()*8.0f*(hypotf(player.velocity.x,player.velocity.y)>0.05f?1.0f:0.15f),inDungeon);
                 // Pass lente: anello foreground con alpha a gradiente sopra
                 // player/sfondo, depth mask off (niente buchi di sorting).
                 if (lensStrength > 0.01f) {
@@ -9198,16 +10088,12 @@ int main(int argc, char** argv) {
             // Particelle VFX: quadratini voxel colorati proiettati in 2D sopra la scena 3D
             BeginBlendMode(BLEND_ALPHA);
             drawParticles(player.position, camera);
+            if (!inDungeon) drawWeatherOverlay(autotest ? (float)autotestFrame/60.0f : (float)GetTime());
             EndBlendMode();
 
-            if (!autotest) {
-                DrawFPS(10, 10);
-                DrawText("F1: colori tecnici / artistici", 10, 34, 18, RAYWHITE);
-            }
-            if (inDungeon) {
-                drawDungeonMinimap(player.position);
-                DrawText(TextFormat("%s  Loot: %d", dungeonKindName(gDunKind), dungeonLootCount), 28, 28, 28, Color{255,220,170,255});
-            }
+            if (inDungeon) drawDungeonMinimap(player.position);
+            { bool _nv=false; if(!inDungeon&&gDetailVillageSpotOk){float dx=player.position.x/CUBE_SIZE-gDetailVillageSpot.x,dz=player.position.z/CUBE_SIZE-gDetailVillageSpot.y;_nv=dx*dx+dz*dz<42*42;}
+              drawGameUI(inDungeon,_nv); }
             if (articulatedTour) {
                 int tw = MeasureText(articulatedCaption, 30);
                 DrawRectangle(960-tw/2-18, 992, tw+36, 52, Color{18,14,28,205});
@@ -9215,8 +10101,8 @@ int main(int argc, char** argv) {
             }
             if (interactPrompt) {
                 int tw = MeasureText(interactPrompt, 30);
-                DrawRectangle(960-tw/2-18, 940, tw+36, 52, Color{18,14,28,210});
-                DrawText(interactPrompt, 960-tw/2, 952, 30, Color{255,232,190,255});
+                DrawRectangle(960-tw/2-14, 900, tw+28, 42, Color{18,14,28,190});
+                DrawText(interactPrompt, 960-tw/2, 908, 24, Color{255,232,190,255});
             }
             if (transitionFade > 0.0f)
                 DrawRectangle(0,0,1920,1080,Color{8,5,18,(unsigned char)(transitionFade*255.0f)});
