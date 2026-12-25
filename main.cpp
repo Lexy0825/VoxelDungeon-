@@ -5266,7 +5266,8 @@ struct Particle {
     uint8_t kind; bool active; float seed;
 };
 static Particle gParticles[MAX_PARTICLES]; // pool fisso, max 800 attive
-static int gParticleCursor = 0;            // prossimo slot da provare
+static int gParticleCursor = 0;
+static float gFrameMsAvg = 16.0f; // budget particelle adattivo            // prossimo slot da provare
 static Rng gVfxRng = { 1u };               // generatore deterministico VFX
 static float gAmbientTimer = 0.0f;         // accumulatore spawn ambientale
 
@@ -5281,6 +5282,10 @@ static void initParticleSystem(uint32_t seed) {
 // Occupa il primo slot libero trovato dal cursore e inizializza la particella
 static bool spawnParticle(uint8_t kind, Vector3 pos, Vector3 vel, Color color, float size, float life) {
     if (!ENABLE_VFX) return false;
+    // Budget adattivo: a FPS bassi taglia ambiente, mai burst combattimento
+    bool ambient=(kind==PART_FIREFLY||kind==PART_LEAF||kind==PART_DUST||kind==PART_RAIN||kind==PART_SNOW);
+    if(ambient&&gFrameMsAvg>34.0f&&(gVfxRng.f()<0.65f)) return false;
+    if(ambient&&gFrameMsAvg>22.0f&&(gVfxRng.f()<0.35f)) return false;
     for (int tries = 0; tries < 8; tries++) {
         int i = gParticleCursor;
         gParticleCursor = (gParticleCursor + 1) % MAX_PARTICLES;
@@ -5296,7 +5301,7 @@ static bool spawnParticle(uint8_t kind, Vector3 pos, Vector3 vel, Color color, f
 
 // --- Game feel notte: burst, numeri danno, hitstop, shake (Minecraft Dungeons) ---
 static float gHitStop = 0.0f;   // secondi di quasi-freeze sugli impatti
-static float gShake = 0.0f;     // ampiezza shake camera, decade da sola
+static float gShake = 0.0f;
 struct DmgNum { Vector3 pos; int value; float life; bool crit; bool active; };
 static DmgNum gDmgNums[48] = {};
 static void spawnDamageNumber(Vector3 pos, float dmg, bool crit){
@@ -8685,6 +8690,16 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
                           {0,0.06f,0},ac,0.009f,0.7f);
             if(n>=7) spawnParticle(PART_LOOT,{playerPos.x+cosf(a+3.14f)*0.075f,playerPos.y+0.05f,playerPos.z+sinf(a+3.14f)*0.075f},
                           {0,0.10f,0},Color{255,214,110,255},0.009f,0.9f); } }
+    if(!inDungeon&&nearVillage&&gGame.auraTimer<=0.001f){
+        for(int i=0;i<3;i++) spawnParticle(PART_FIREFLY,
+            {playerPos.x+gameRandf()*1.6f-0.8f,playerPos.y+0.10f+gameRandf()*0.25f,playerPos.z+gameRandf()*1.6f-0.8f},
+            {0,0.03f,0},Color{255,224,150,255},0.009f,2.8f); }
+    // Beacon obiettivo: colonna particelle su boss / uscita dungeon
+    if(inDungeon&&gGame.auraTimer<=0.001f){
+        Vector3 bp=gGame.boss.active&&gGame.boss.alive?gGame.boss.pos:playerPos;
+        if(gGame.boss.active&&gGame.boss.alive)
+            spawnParticle(PART_LOOT,{bp.x+gameRandf()*0.1f-0.05f,bp.y+0.35f*std::max(1.0f,gGame.boss.scale),bp.z+gameRandf()*0.1f-0.05f},
+                          {0,0.16f,0},Color{255,214,110,255},0.010f,1.4f); }
     // Dungeon Tempo: ciclo 18s, fase 0 nemici rallentati, fase 1 player accelerato
     if(inDungeon&&gGame.currentKind==4){ gGame.tempoTimer-=dt;
         if(gGame.tempoTimer<=0){ gGame.tempoTimer=9.0f; gGame.tempoPhase=1-gGame.tempoPhase;
@@ -9606,6 +9621,13 @@ static void drawVillageLife(float time){
         for(int k=0;k<5;k++)voxBox(st,(-3+k*1.5f)*u,4.55f*u,1.2f*u,1.15f*u,1.15f*u,1.15f*u,
             k%2?Color{240,170,70,255}:Color{120,200,90,255}); // merci colorate
     }
+    // Icone servizi fluttuanti sopra bancarelle: fabbro/incanto/mercante/cucina
+    { const Color svc[4]={{255,150,60,255},{186,130,255,255},{255,214,110,255},{120,255,150,255}};
+      for(int i=0;i<stalls;i++){ float bob=sinf(time*2.4f+i*1.7f)*0.7f;
+          Vector3 ip={gx+(-16+i*11)*u,gy+(12.5f+bob)*u,gz-12*u};
+          voxBox(ip,0,0,0,2.0f*u,2.0f*u,2.0f*u,svc[i]);
+          voxBox(ip,0,0,1.15f*u,1.0f*u,1.0f*u,0.4f*u,WHITE);
+          voxBox(ip,0,-2.2f*u,0,0.55f*u,1.6f*u,0.55f*u,svc[i]); } }
     for(int i=0;i<6;i++){ float a=i*1.047f; Vector3 lp={gx+cosf(a)*24*u,gy,gz+sinf(a)*19*u};
         voxBox(lp,0,4.5f*u,0,.8f*u,9*u,.8f*u,Color{92,70,52,255});
         voxBox(lp,0,9.6f*u,0,1.7f*u,1.7f*u,1.7f*u,Color{255,214,130,255});
@@ -10269,6 +10291,7 @@ int main(int argc, char** argv) {
     auto autotestLastTick = std::chrono::high_resolution_clock::now();
     while (!WindowShouldClose()) {
         float dt = GetFrameTime(); // tempo trascorso dall'ultimo frame (secondi)
+        gFrameMsAvg=gFrameMsAvg*0.95f+dt*1000.0f*0.05f;
         if(gHitStop>0){ gHitStop-=dt; dt*=0.12f; } // hitstop Minecraft Dungeons
         gShake=std::max(0.0f,gShake-dt*3.2f);
         if (autotest) {
