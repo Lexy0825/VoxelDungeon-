@@ -8397,6 +8397,7 @@ struct GameState {
     bool owned[30][7]={}; int equippedSet=0; int weaponUpgrade=0; int enchant=0; int potions=2;
     int orders[4]={4,0,3,5}; int menu=0; int menuSel=0; // 1 inventario 2 villaggio
     float attackTimer=0, abilityCd=0, rollTimer=0, invuln=0, messageTimer=0, time=0, slowTimer=0;
+    float tempoTimer=9.0f; int tempoPhase=0; float auraTimer=0; // dungeon Tempo + aura gear
     char message[160]=""; std::vector<Enemy> enemies; std::vector<Projectile> projectiles; BossState boss;
     bool objectiveDone=false, playerDead=false, completedRun=false; int kills=0;
     uint32_t rng=12345;
@@ -8676,6 +8677,20 @@ static void playerAttack(Vector3 playerPos,float yaw,bool ability){
 static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool nearVillage,bool autotest){
     gGame.time+=dt; gGame.attackTimer=std::max(0.0f,gGame.attackTimer-dt); gGame.abilityCd=std::max(0.0f,gGame.abilityCd-dt);
     gGame.rollTimer=std::max(0.0f,gGame.rollTimer-dt); gGame.invuln=std::max(0.0f,gGame.invuln-dt); gGame.messageTimer=std::max(0.0f,gGame.messageTimer-dt); gGame.slowTimer=std::max(0.0f,gGame.slowTimer-dt); gGame.villageClock+=dt;
+    // Aura gear: set completo/incanto = particelle orbitanti colore set
+    gGame.auraTimer-=dt;
+    if(gGame.auraTimer<=0){ gGame.auraTimer=0.09f; int n=ownedPieces(gGame.equippedSet);
+        if(n>=4){ float a=gGame.time*2.6f; Color ac=GEAR_SETS[gGame.equippedSet].accent;
+            spawnParticle(PART_TRAIL,{playerPos.x+cosf(a)*0.075f,playerPos.y+0.03f+fabsf(sinf(gGame.time*3))*0.07f,playerPos.z+sinf(a)*0.075f},
+                          {0,0.06f,0},ac,0.009f,0.7f);
+            if(n>=7) spawnParticle(PART_LOOT,{playerPos.x+cosf(a+3.14f)*0.075f,playerPos.y+0.05f,playerPos.z+sinf(a+3.14f)*0.075f},
+                          {0,0.10f,0},Color{255,214,110,255},0.009f,0.9f); } }
+    // Dungeon Tempo: ciclo 18s, fase 0 nemici rallentati, fase 1 player accelerato
+    if(inDungeon&&gGame.currentKind==4){ gGame.tempoTimer-=dt;
+        if(gGame.tempoTimer<=0){ gGame.tempoTimer=9.0f; gGame.tempoPhase=1-gGame.tempoPhase;
+            if(gGame.tempoPhase==0){ gameMessage("Tempo: i nemici rallentano"); ringParticles(playerPos,Color{110,230,220,255},30,0.10f,0.011f); }
+            else { gameMessage("Tempo: sei accelerato, abilita' ricarica prima"); ringParticles(playerPos,Color{255,214,110,255},30,0.10f,0.011f);
+                   gGame.abilityCd=std::max(0.0f,gGame.abilityCd-1.2f); } } }
     if(!inDungeon){ // tempo reale simulato: i cantieri avanzano anche guardando
         gGame.buildTimer+=dt;
         if(gGame.buildStage<24){ gGame.villageProgress+=dt/150.0f;
@@ -8754,7 +8769,7 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
             float range=enemyRadius(e)+BOSS_RADIUS*gGame.boss.scale+0.07f;
             if(od<range&&od>0.0001f){ float w=(range-od)/range; vx+=(ox/od)*w*2.2f; vz+=(oz/od)*w*2.2f; } }
         float vl=hypotf(vx,vz);
-        if(vl>0.001f){ float step=e.speed*dt/std::max(1.0f,vl);
+        if(vl>0.001f){ float tf=(gGame.currentKind==4&&gGame.tempoPhase==0)?0.45f:1.0f; float step=e.speed*tf*dt/std::max(1.0f,vl);
             moveActorWalkable(e.pos,vx*step,vz*step); } }
     for(auto&pr:gGame.projectiles){ if(!pr.alive)continue; pr.life-=dt;
         pr.pos.x+=pr.vel.x*dt; pr.pos.z+=pr.vel.z*dt;
@@ -8948,6 +8963,12 @@ static void drawHero(Vector3 pos,float yaw,int hero,float walkPhase,bool attacki
             cape = v==0?Color{74,116,170,255}:v==1?Color{82,110,190,255}:v==6?Color{245,245,240,255}:v==7?Color{96,62,150,255}:v==8?Color{90,140,200,255}:Color{128,92,62,255};
             trim = v==7?GOLD:Color{245,225,180,255};
         }
+        // Glow incanto/potenziamento arma: cubetti luminosi crescenti
+        if(!ghost&&(gGame.enchant>0||gGame.weaponUpgrade>0)){
+            int gl=std::min(6,gGame.enchant+gGame.weaponUpgrade);
+            for(int i=0;i<gl;i++){ float a=gGame.time*3.2f+i*6.28318f/gl;
+                DrawCube(P(3.85f+cosf(a)*0.85f,5.6f+i*0.55f,(attacking?2.35f:0.55f)+sinf(a)*0.85f),
+                         0.42f*s,0.42f*s,0.42f*s,i%2?Color{255,214,110,255}:g.accent); } }
         auto micro=[&](float side,float up,float fwd,float sx,float sy,float sz,Color c){
             DrawCube(P(side,up,fwd),sx*s,sy*s,sz*s,c); };
         // Mantello a strisce fluide dietro (non un blocco unico)
@@ -10680,7 +10701,7 @@ int main(int argc, char** argv) {
         if(gGame.rollTimer>0){targetVelocity.x*=1.9f;targetVelocity.y*=1.9f;}
         if(gGame.slowTimer>0){targetVelocity.x*=0.55f;targetVelocity.y*=0.55f;}
         float targetSpeed = hypotf(targetVelocity.x, targetVelocity.y);
-        float _maxSpeed=PLAYER_MOVE_SPEED*(gGame.rollTimer>0?1.9f:1.0f)*HERO_DEFS[gGame.active].spd*(gGame.slowTimer>0?0.55f:1.0f);
+        float _maxSpeed=PLAYER_MOVE_SPEED*(gGame.rollTimer>0?1.9f:1.0f)*HERO_DEFS[gGame.active].spd*(gGame.slowTimer>0?0.55f:1.0f)*((inDungeon&&gGame.currentKind==4&&gGame.tempoPhase==1)?1.35f:1.0f);
         if (targetSpeed > _maxSpeed) {
             targetVelocity.x *= _maxSpeed / targetSpeed;
             targetVelocity.y *= _maxSpeed / targetSpeed;
