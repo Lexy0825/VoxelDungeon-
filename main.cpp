@@ -6260,6 +6260,56 @@ static void dunChest(int x,int z){
     for(int dz=0;dz<=2;dz++)for(int dx=0;dx<=3;dx++) gDunBlocked[dunMapIdx(x+dx,z+dz)]=1;
     gDunLoot.push_back(DunLoot{x+1,z+3,false});
 }
+// Night 30: arredi stilistici dungeon (casse, rastrelliere armi, bare, catene)
+static void dunCrateStack(int x,int z){
+    dunBox(x,1,z,x+3,3,z+3,WOOD);
+    for(int i=0;i<=3;i++){ // telaio scuro + angolari ottone
+        dunBox(x+i,1,z,x+i,3,z,WOOD_DARK); dunBox(x+i,1,z+3,x+i,3,z+3,WOOD_DARK);
+        dunBox(x,1,z+i,x,3,z+i,WOOD_DARK); dunBox(x+3,1,z+i,x+3,3,z+i,WOOD_DARK); }
+    dunSet(x,4,z,BRASS); dunSet(x+3,4,z,BRASS); dunSet(x,4,z+3,BRASS); dunSet(x+3,4,z+3,BRASS);
+    dunBox(x+1,4,z+1,x+3,5,z+3,WOOD_LIGHT); dunBox(x+1,6,z+1,x+3,6,z+3,WOOD_DARK); // cassa piccola sopra
+    dunBox(x,1,z+4,x+1,2,z+5,WOOD_WEATHERED); // cassa bassa a fianco
+    for(int dz=0;dz<=5;dz++)for(int dx=0;dx<=3;dx++) gDunBlocked[dunMapIdx(x+dx,z+dz)]=1;
+}
+static void dunWeaponRack(int x,int z,bool alongZ){
+    auto P=[&](int u,int v){ return alongZ?std::pair<int,int>{x+v,z+u}:std::pair<int,int>{x+u,z+v}; };
+    for(int u=0;u<=8;u+=8){ auto p=P(u,0); dunBox(p.first,1,p.second,p.first,7,p.second,WOOD_DARK); }
+    for(int u=0;u<=8;u++){ auto p=P(u,0); dunSet(p.first,7,p.second,WOOD); dunSet(p.first,2,p.second,WOOD); }
+    for(int k=0;k<3;k++){ int u=2+k*2; auto p=P(u,1); // spada / ascia / lancia appoggiate
+        if(k==0){ dunBox(p.first,3,p.second,p.first,8,p.second,IRON); dunSet(p.first,9,p.second,STONE_LIGHT);
+                  auto q=P(u,0); dunSet(q.first,3,q.second,BRASS); dunSet(p.first,2,p.second,LEATHER); }
+        else if(k==1){ dunBox(p.first,2,p.second,p.first,8,p.second,WOOD_DARK);
+                  auto q=P(u+1,1); dunBox(q.first,6,q.second,q.first,8,q.second,IRON); }
+        else { dunBox(p.first,2,p.second,p.first,9,p.second,WOOD);
+               dunSet(p.first,10,p.second,BRASS); dunSet(p.first,11,p.second,IRON); } }
+    for(int u=0;u<=8;u++)for(int v=0;v<=1;v++){ auto p=P(u,v); gDunBlocked[dunMapIdx(p.first,p.second)]=1; }
+}
+static void dunCoffin(int x,int z,bool alongZ,bool open){
+    auto P=[&](int u,int v){ return alongZ?std::pair<int,int>{x+v,z+u}:std::pair<int,int>{x+u,z+v}; };
+    for(int u=0;u<=7;u++){ int half=(u<2||u>5)?1:2; // sagoma bara: spalle larghe, piedi stretti
+        for(int v=-half;v<=half;v++){ auto p=P(u,v+2);
+            dunBox(p.first,1,p.second,p.first,2,p.second,WOOD_DARK);
+            if(!open) dunSet(p.first,3,p.second,(v==0)?WOOD:WOOD_WEATHERED); } }
+    if(open){ for(int u=2;u<=5;u++){ auto p=P(u,2); dunSet(p.first,3,p.second,PLASTER); } // ossa/scheletro
+              auto h=P(1,2); dunBox(h.first,3,h.second,h.first,4,h.second,PLASTER);
+              auto lid=P(4,6); dunBox(lid.first,1,lid.second,lid.first,5,lid.second,WOOD_DARK); } // coperchio appoggiato
+    else { auto c1=P(2,2); dunSet(c1.first,4,c1.second,BRASS);
+           auto c2=P(3,2); dunSet(c2.first,4,c2.second,BRASS);
+           auto c3=P(2,1); dunSet(c3.first,4,c3.second,BRASS);
+           auto c4=P(2,3); dunSet(c4.first,4,c4.second,BRASS); } // croce ottone
+    for(int u=0;u<=7;u++)for(int v=0;v<=4;v++){ auto p=P(u,v); gDunBlocked[dunMapIdx(p.first,p.second)]=1; }
+}
+static void dunChains(int x,int z,int len,bool cage){
+    for(int y=15;y>15-len;y--) dunSet(x,y,z,((y&1)?IRON:METAL_DARK)); // anelli alternati
+    int by=15-len;
+    dunSet(x,by,z,BRASS); // gancio
+    if(cage){ // gabbia appesa con lanterna/ossa
+        for(int dy=0;dy<=3;dy++)for(int dz=-1;dz<=1;dz++)for(int dx=-1;dx<=1;dx++)
+            if(abs(dx)==1||abs(dz)==1) dunSet(x+dx,by-1-dy,z+dz,IRON);
+        dunSet(x,by-2,z,LANTERN); dunBox(x-1,by-5,z-1,x+1,by-5,z+1,METAL_DARK);
+        dunLight(x,by-1,z,Color{255,196,104,255},4.4f,1.1f,LIGHT_LANTERN);
+    }
+}
 static void generateDungeon(uint32_t seed, int kind=0){
     gDunKind = kind;
     gDunGrid.assign((size_t)DUN_X*DUN_Y*DUN_Z,AIR);
@@ -6431,6 +6481,9 @@ static void generateDungeon(uint32_t seed, int kind=0){
     // Arena boss: stanza lontana E grande (boss O28 + party + telegraph AoE)
     { float bestScore=-1e30f;
       for(int i=0;i<nR;i++){ if(i==spawnRoom) continue;
+          float sc=(float)depth[i]*2600.0f+(float)(gDunRooms[i].w*gDunRooms[i].d);
+          if(gDunRooms[i].w>=44&&gDunRooms[i].d>=38&&sc>bestScore){bestScore=sc;altarRoom=i;} }
+      if(bestScore<0) for(int i=0;i<nR;i++){ if(i==spawnRoom) continue;
           float sc=(float)depth[i]*2600.0f+(float)(gDunRooms[i].w*gDunRooms[i].d);
           if(gDunRooms[i].w>=36&&gDunRooms[i].d>=32&&sc>bestScore){bestScore=sc;altarRoom=i;} }
       if(bestScore<0) for(int i=0;i<nR;i++)
@@ -6680,6 +6733,36 @@ static void generateDungeon(uint32_t seed, int kind=0){
     for(int i=0;i<nR;i+=3){ auto&r=gDunRooms[i]; int x=r.x+r.w-5,z=r.z+2;
         if(freeCell(x,z)&&clearOf(x,z,6)){ dunBox(x,1,z,x+2,3,z+2,WOOD);
             for(int dz=0;dz<=2;dz++)for(int dx=0;dx<=2;dx++) gDunBlocked[dunMapIdx(x+dx,z+dz)]=1; } }
+
+    // Night 30: arredi lungo le pareti delle camere grandi (casse/armi/bare)
+    // + catene/gabbie appese sui corridoi larghi. Mai al centro o alle bocche.
+    for(int i=0;i<nR;i++){ auto&r=gDunRooms[i];
+        int want=(r.w*r.d>1800)?4:3;
+        for(int k=0;k<want;k++){
+            float h1=hash3D(i*3+k,17,kind,seed), h2=hash3D(i*5+k,23,kind,seed);
+            int side=(int)(h1*4.0f)%4;
+            int px=r.x+3+(int)(h2*(float)std::max(1,r.w-14));
+            int pz=r.z+3+(int)(h1*(float)std::max(1,r.d-14));
+            if(side==0) pz=r.z+3; else if(side==1) pz=r.z+r.d-9;
+            else if(side==2) px=r.x+3; else px=r.x+r.w-12;
+            bool alongZ=(side>=2);
+            bool ok=true;
+            for(int dz=0;dz<7&&ok;dz++)for(int dx=0;dx<10&&ok;dx++)
+                if(!freeCell(px+dx,pz+dz)||!clearOf(px+dx,pz+dz,8)) ok=false;
+            if(!ok) continue;
+            int type=(i+k)%3;
+            if(type==0) dunCrateStack(px,pz);
+            else if(type==1) dunWeaponRack(px,pz,alongZ);
+            else dunCoffin(px,pz,alongZ,hash3D(i,k,31,seed)<0.4f);
+        }
+        // catene agli angoli alti della camera
+        if(r.w>=30&&r.d>=26){ dunChains(r.x+5,r.z+5,5+(i%4),i%3==0);
+                               dunChains(r.x+r.w-6,r.z+r.d-6,4+(i%5),false); }
+    }
+    for(auto&e:gDunEdges){ auto path=corridorPath(e.a,e.b,e.horizFirst,e.width);
+        for(size_t s=18;s+8<path.size();s+=30){ auto pt=path[s];
+            dunChains(pt.first-e.width/2+2,pt.second,6+(int)(s%4),s%60<30);
+            dunChains(pt.first+e.width/2-2,pt.second,5+(int)(s%3),false); } }
 
     // Dressing eventi casuali (placeholder gameplay leggibili in mappa).
     for(int i=0;i<nR;i++){
