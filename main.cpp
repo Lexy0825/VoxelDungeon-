@@ -5273,6 +5273,7 @@ static bool gVfxInDungeon = false; // ambiente superficie vs dungeon            
 static Rng gVfxRng = { 1u };               // generatore deterministico VFX
 static float gAmbientTimer = 0.0f;         // accumulatore spawn ambientale
 static float gParticleScale = 1.0f;        // setting utente (menu pausa)
+static float gAutoQuality = 1.0f;          // Night18: scala particelle adattiva FPS
 
 // Prepara il pool: tutte le particelle spente
 static void initParticleSystem(uint32_t seed) {
@@ -8909,7 +8910,11 @@ static void playerAttack(Vector3 playerPos,float yaw,bool ability){
             gGame.runGold+=600; gameMessage("Piano Maestro: SET COMPLETO %s garantito!",GEAR_SETS[set].name); } } }
 }
 static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool nearVillage,bool autotest){
-    gGame.time+=dt; gParticleScale=gGame.particleScale; gGame.attackTimer=std::max(0.0f,gGame.attackTimer-dt); gGame.comboTimer-=dt; if(gGame.comboTimer<=0)gGame.combo=0; gGame.abilityCd=std::max(0.0f,gGame.abilityCd-dt);
+    gGame.time+=dt;
+    { float fps=dt>0.0001f?1.0f/dt:60.0f; // qualita' adattiva: protegge FPS senza toccare setting
+      float target=fps<28?0.45f:(fps<45?0.7f:1.0f);
+      gAutoQuality+=(target-gAutoQuality)*std::min(1.0f,dt*1.5f);
+      gParticleScale=gGame.particleScale*gAutoQuality; } gGame.attackTimer=std::max(0.0f,gGame.attackTimer-dt); gGame.comboTimer-=dt; if(gGame.comboTimer<=0)gGame.combo=0; gGame.abilityCd=std::max(0.0f,gGame.abilityCd-dt);
     gGame.rollTimer=std::max(0.0f,gGame.rollTimer-dt); gGame.rollCd=std::max(0.0f,gGame.rollCd-dt); gGame.hurtFlash=std::max(0.0f,gGame.hurtFlash-dt);
     if(gGame.rollTimer>0)spawnParticle(PART_TRAIL,{playerPos.x,playerPos.y+0.04f,playerPos.z},{0,0.05f,0},HERO_DEFS[gGame.active].accent,0.012f,0.45f); gGame.invuln=std::max(0.0f,gGame.invuln-dt); gGame.messageTimer=std::max(0.0f,gGame.messageTimer-dt); gGame.slowTimer=std::max(0.0f,gGame.slowTimer-dt); gGame.villageClock+=dt;
     // Aura gear: set completo/incanto = particelle orbitanti colore set
@@ -10326,6 +10331,7 @@ static void drawGameUI(bool inDungeon,bool nearVillage){
             if(i<5&&i!=2){DrawRectangle(1050,y+8,220,16,Color{42,36,62,255});
                 float f=i==0?gGame.volume:(i==1?gGame.musicVolume:(i==3?gGame.particleScale/1.5f:gGame.shakeScale/1.5f));
                 DrawRectangle(1050,y+8,(int)(220*std::clamp(f,0.0f,1.0f)),16,Color{255,196,64,255});} }
+        DrawText(TextFormat("FPS %d  qualita' auto %.0f%%",GetFPS(),gAutoQuality*100),640,788,23,Color{170,255,190,255});
         DrawText(TextFormat("Villaggio Lv%d - dungeon max Lv%d - kill %d",gGame.villageLevel,
             *std::max_element(gGame.dungeonLevel,gGame.dungeonLevel+5),gGame.kills),640,820,23,Color{220,235,255,255}); }
 }
