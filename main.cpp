@@ -8713,16 +8713,23 @@ static bool findEnemyPath(Vector3 from,Vector3 to,std::vector<Vector2>& out){
     auto start=nearest(from), goal=nearest(to);
     if(!dungeonCellWalkable(start.first,start.second)||!dungeonCellWalkable(goal.first,goal.second))return false;
     const float INF=1e30f; int N=DUN_X*DUN_Z;
-    std::vector<float> dist((size_t)N,INF); std::vector<int> parent((size_t)N,-1);
+    // Buffer scratch riusati con stamp di generazione: niente allocazioni
+    // da ~700KB a ogni ripianificazione A* (performance notte).
+    static std::vector<float> dist; static std::vector<int> parent;
+    static std::vector<int> stamp; static int generation=0;
+    if((int)dist.size()!=N){dist.assign(N,INF);parent.assign(N,-1);stamp.assign(N,0);}
+    generation++; if(generation==2000000000){std::fill(stamp.begin(),stamp.end(),0);generation=1;}
+    auto distAt=[&](int i)->float{return stamp[i]==generation?dist[i]:INF;};
+    auto setDist=[&](int i,float v,int par){stamp[i]=generation;dist[i]=v;parent[i]=par;};
     using Node=std::tuple<float,float,int,int>;
     std::priority_queue<Node,std::vector<Node>,std::greater<Node>> pq;
     auto idx=[&](int x,int z){return x*DUN_Z+z;};
-    dist[idx(start.first,start.second)]=0; pq.push({0,0,start.first,start.second});
+    setDist(idx(start.first,start.second),0,-1); pq.push({0,0,start.first,start.second});
     const int dirs[8][2]={{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}};
     int expanded=0;
     while(!pq.empty()&&expanded<26000){
         auto [f,g,x,z]=pq.top();pq.pop();(void)f;expanded++;
-        if(g>dist[idx(x,z)]+0.001f)continue;
+        if(g>distAt(idx(x,z))+0.001f)continue;
         if(x==goal.first&&z==goal.second)break;
         for(auto&d:dirs){int nx=x+d[0],nz=z+d[1];
             if(!dungeonCellWalkable(nx,nz))continue;
@@ -8731,12 +8738,12 @@ static bool findEnemyPath(Vector3 from,Vector3 to,std::vector<Vector2>& out){
             for(int dz=-1;dz<=1;dz++)for(int dx=-1;dx<=1;dx++)
                 if((dx||dz)&&!dungeonCellWalkable(nx+dx,nz+dz))cost+=0.16f; // resta al centro corridoi
             int ni=idx(nx,nz);
-            if(cost<dist[ni]){dist[ni]=cost;parent[ni]=idx(x,z);
+            if(cost<distAt(ni)){setDist(ni,cost,idx(x,z));
                 float h=hypotf((float)(goal.first-nx),(float)(goal.second-nz));
                 pq.push({cost+h,cost,nx,nz});}}
     }
     int gi=idx(goal.first,goal.second);
-    if(dist[gi]>=INF/2)return false;
+    if(distAt(gi)>=INF/2)return false;
     std::vector<Vector2> rev;
     for(int cur=gi;cur!=-1;cur=parent[cur]){int x=cur/DUN_Z,z=cur%DUN_Z;
         rev.push_back({(x+0.5f)*CUBE_SIZE,(z+0.5f)*CUBE_SIZE});
@@ -8761,8 +8768,9 @@ static void resolveActorSeparation(Vector3 playerPos){
                     float push=need-dist; moveActorWalkable(a.pos,dx/dist*push,dz/dist*push); } }
             for(size_t j=i+1;j<gGame.enemies.size();j++){ Enemy&b=gGame.enemies[j]; if(!b.alive)continue;
                 need=enemyRadius(a)+enemyRadius(b)+0.008f;
-                dx=b.pos.x-a.pos.x;dz=b.pos.z-a.pos.z;dist=hypotf(dx,dz);
-                if(dist>=need)continue;
+                dx=b.pos.x-a.pos.x;dz=b.pos.z-a.pos.z;
+                if(dx*dx+dz*dz>=need*need)continue; // early-out senza sqrt
+                dist=hypotf(dx,dz);
                 if(dist<0.0001f){ float ang=a.phase+b.phase; dx=sinf(ang);dz=-cosf(ang);dist=1; }
                 float push=(need-dist)*0.5f,ux=dx/dist,uz=dz/dist;
                 moveActorWalkable(a.pos,-ux*push,-uz*push);
@@ -8914,6 +8922,18 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
         spawnParticle(PART_SPARK,
             {playerPos.x+gameRandf()*2.0f-1.0f,playerPos.y+0.16f+gameRandf()*0.3f,playerPos.z+gameRandf()*2.0f-1.0f},
             {0,0.05f,0},Color{255,240,190,255},0.007f,1.8f); }
+    // Ambiente dungeon denso per tipo: rune, braci, foglie, sabbia, cristalli
+    if(inDungeon&&gGame.auraTimer<=0.001f){
+        static const Color dunAmb[5]={{140,240,255,255},{150,255,150,255},{255,160,80,255},{210,140,255,255},{255,230,170,255}};
+        static const uint8_t dunKind[5]={PART_RUNE,PART_LEAF,PART_EMBER,PART_RUNE,PART_DUST};
+        int dk=std::clamp(gGame.currentKind,0,4);
+        for(int i=0;i<3;i++)spawnParticle(dunKind[dk],
+            {playerPos.x+gameRandf()*1.7f-0.85f,playerPos.y+0.04f+gameRandf()*0.34f,playerPos.z+gameRandf()*1.7f-0.85f},
+            {0,0.045f,0},dunAmb[dk],0.009f,2.6f);
+        spawnParticle(PART_SPARK,
+            {playerPos.x+gameRandf()*1.2f-0.6f,playerPos.y+0.10f+gameRandf()*0.25f,playerPos.z+gameRandf()*1.2f-0.6f},
+            {0,0.07f,0},dunAmb[dk],0.008f,1.6f);
+    }
     // Beacon obiettivo: colonna particelle su boss / uscita dungeon
     if(inDungeon&&gGame.auraTimer<=0.001f){
         Vector3 bp=gGame.boss.active&&gGame.boss.alive?gGame.boss.pos:playerPos;
@@ -9050,6 +9070,7 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
                 burstParticles(e.pos,Color{255,196,64,255},60,0.6f,0.013f,1.0f,PART_EMBER);
                 playSfx(SFX_BOSS,1.1f); gameMessage("Evento: scheletro elite in arrivo!"); } }
     }
+    int pathBudget=3; // max 3 ripianificazioni A* per frame
     for(auto&e:gGame.enemies){ if(!e.alive)continue; e.cooldown-=dt; e.shotCd-=dt; e.pathTimer-=dt;
         float dx=playerPos.x-e.pos.x,dz=playerPos.z-e.pos.z,dist=hypotf(dx,dz);
         bool ranged=(e.type==1||e.type==2);
@@ -9059,9 +9080,11 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
             bool los=dungeonLineOfSight(e.pos,playerPos);
             Vector3 target=playerPos;
             if(!los||dist>0.55f){ // A* attorno a muri/props, ripianifica sfalsato
-                if(e.pathTimer<=0){e.pathTimer=0.45f+fmodf(e.phase,0.35f);
+                if(e.pathTimer<=0){
+                    if(pathBudget<=0){e.pathTimer=0.12f;}
+                    else{pathBudget--;e.pathTimer=0.45f+fmodf(e.phase,0.35f);
                     std::vector<Vector2> np;
-                    if(findEnemyPath(e.pos,playerPos,np)){e.path=std::move(np);e.pathIdx=0;}}
+                    if(findEnemyPath(e.pos,playerPos,np)){e.path=std::move(np);e.pathIdx=0;}}}
                 while(e.pathIdx<e.path.size()&&hypotf(e.path[e.pathIdx].x-e.pos.x,e.path[e.pathIdx].y-e.pos.z)<CUBE_SIZE*2.2f)e.pathIdx++;
                 if(e.pathIdx<e.path.size())target={e.path[e.pathIdx].x,e.pos.y,e.path[e.pathIdx].y};
             }
@@ -9094,6 +9117,8 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
         spawnParticle(PART_TRAIL,pr.pos,{0,0.02f,0},pr.color,0.010f,0.32f);
         if(pr.life<=0||!dungeonWalkableWorld(pr.pos.x,pr.pos.z))pr.alive=false;
         else if(hypotf(pr.pos.x-playerPos.x,pr.pos.z-playerPos.z)<PLAYER_RADIUS+0.018f){damagePlayer(pr.dmg);pr.alive=false;} }
+    if(gGame.projectiles.size()>220)gGame.projectiles.erase(gGame.projectiles.begin(),
+        gGame.projectiles.begin()+(gGame.projectiles.size()-220));
     gGame.projectiles.erase(std::remove_if(gGame.projectiles.begin(),gGame.projectiles.end(),
         [](const Projectile&pr){return !pr.alive;}),gGame.projectiles.end());
     if(gGame.boss.active&&gGame.boss.alive){ BossState&b=gGame.boss; b.cooldown-=dt; b.phase=b.hp>b.maxHp*0.66f?0:(b.hp>b.maxHp*0.33f?1:2);
