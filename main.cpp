@@ -5275,6 +5275,7 @@ static Rng gVfxRng = { 1u };               // generatore deterministico VFX
 static float gAmbientTimer = 0.0f;         // accumulatore spawn ambientale
 static float gParticleScale = 1.0f;        // setting utente (menu pausa)
 static float gAutoQuality = 1.0f;          // Night18: scala particelle adattiva FPS
+static std::vector<LightSource> gDunLights; // Night35: emettitori particelle dungeon
 
 // Prepara il pool: tutte le particelle spente
 static void initParticleSystem(uint32_t seed) {
@@ -5314,14 +5315,14 @@ static void spawnDamageNumber(Vector3 pos, float dmg, bool crit){
         d.life=0.85f; d.crit=crit; d.active=true; return; }
 }
 static void burstParticles(Vector3 pos, Color color, int count, float speed, float size, float life, uint8_t kind=PART_BURST){
-    count=std::max(1,(int)(count*gParticleScale));
+    count=std::max(1,(int)(count*gParticleScale*gAutoQuality));
     for(int i=0;i<count;i++){ float a=gVfxRng.range(0,6.2831853f), up=gVfxRng.range(0.2f,1.0f);
         Vector3 v={cosf(a)*speed*gVfxRng.range(0.3f,1.0f), up*speed*0.9f, sinf(a)*speed*gVfxRng.range(0.3f,1.0f)};
         spawnParticle(kind,{pos.x+gVfxRng.range(-0.02f,0.02f),pos.y+gVfxRng.range(0,0.06f),pos.z+gVfxRng.range(-0.02f,0.02f)},
                       v,color,size*gVfxRng.range(0.7f,1.5f),life*gVfxRng.range(0.6f,1.2f)); }
 }
 static void ringParticles(Vector3 pos, Color color, int count, float radius, float size){
-    count=std::max(4,(int)(count*gParticleScale));
+    count=std::max(4,(int)(count*gParticleScale*gAutoQuality));
     for(int i=0;i<count;i++){ float a=6.2831853f*i/count;
         spawnParticle(PART_TRAIL,{pos.x+cosf(a)*radius,pos.y+0.02f,pos.z+sinf(a)*radius},
                       {cosf(a)*0.22f,0.05f,sinf(a)*0.22f},color,size,0.55f); }
@@ -5433,6 +5434,23 @@ static void updateParticles(float dt, Vector3 playerPos, uint8_t playerBiome, bo
                 case 4: spawnParticle(PART_DUST,pp,{0.05f,-0.01f,0},Color{240,205,130,255},0.007f,gVfxRng.range(1.2f,2.2f)); break;
                 default: spawnParticle(PART_SPARK,pp,{0,0.04f,0},Color{130,236,240,255},0.008f,gVfxRng.range(1.0f,2.0f)); break;
             }
+        }
+        // Night 35: emettitori veri sulle luci dungeon vicine (lanterne,
+        // cristalli, altare, lava): braci/scintille/rune dal punto luce,
+        // non solo attorno al player. Camere grandi = dettaglio ovunque.
+        for(const LightSource& li : gDunLights){
+            float dx=li.pos.x-playerPos.x, dz=li.pos.z-playerPos.z;
+            if(dx*dx+dz*dz>2.6f*2.6f) continue;
+            if(gVfxRng.f()>dt*2.2f*gParticleScale*gAutoQuality) continue;
+            Vector3 pp{li.pos.x+gVfxRng.range(-0.05f,0.05f),
+                       li.pos.y+gVfxRng.range(-0.04f,0.05f),
+                       li.pos.z+gVfxRng.range(-0.05f,0.05f)};
+            uint8_t pk = li.kind==LIGHT_LANTERN||li.kind==LIGHT_LAVA ? PART_EMBER
+                       : li.kind==LIGHT_ALTAR||li.kind==LIGHT_PORTAL ? PART_RUNE
+                       : PART_SPARK;
+            spawnParticle(pk,pp,{gVfxRng.range(-0.02f,0.02f),gVfxRng.range(0.05f,0.14f),
+                                 gVfxRng.range(-0.02f,0.02f)},
+                          li.color,0.009f,gVfxRng.range(0.9f,1.9f));
         }
         return; }
     // Emettitori statici vicini al player (camino, cristalli, portale, lava, acqua)
@@ -6168,7 +6186,6 @@ static void buildChunkMesh(int cx, int cz) {
 // ----------------------------------------------------------------------------
 constexpr int DUN_X = 448, DUN_Y = 36, DUN_Z = 368; // Night29: griglia allargata, camere/corridoi proporzionati boss+party
 static std::vector<uint8_t> gDunGrid, gDunCarved, gDunBlocked;
-static std::vector<LightSource> gDunLights;
 struct DunRoom { int x, z, w, d; const char* name; int role; int degree; int depth; int shape; int variant; int event; };
 static std::vector<DunRoom> gDunRooms;
 struct DunEdge { int a, b, width; bool horizFirst; bool loop; };
