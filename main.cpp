@@ -5272,6 +5272,7 @@ static float gFrameMsAvg = 16.0f; // budget particelle adattivo
 static bool gVfxInDungeon = false; // ambiente superficie vs dungeon            // prossimo slot da provare
 static Rng gVfxRng = { 1u };               // generatore deterministico VFX
 static float gAmbientTimer = 0.0f;         // accumulatore spawn ambientale
+static float gParticleScale = 1.0f;        // setting utente (menu pausa)
 
 // Prepara il pool: tutte le particelle spente
 static void initParticleSystem(uint32_t seed) {
@@ -5311,12 +5312,14 @@ static void spawnDamageNumber(Vector3 pos, float dmg, bool crit){
         d.life=0.85f; d.crit=crit; d.active=true; return; }
 }
 static void burstParticles(Vector3 pos, Color color, int count, float speed, float size, float life, uint8_t kind=PART_BURST){
+    count=std::max(1,(int)(count*gParticleScale));
     for(int i=0;i<count;i++){ float a=gVfxRng.range(0,6.2831853f), up=gVfxRng.range(0.2f,1.0f);
         Vector3 v={cosf(a)*speed*gVfxRng.range(0.3f,1.0f), up*speed*0.9f, sinf(a)*speed*gVfxRng.range(0.3f,1.0f)};
         spawnParticle(kind,{pos.x+gVfxRng.range(-0.02f,0.02f),pos.y+gVfxRng.range(0,0.06f),pos.z+gVfxRng.range(-0.02f,0.02f)},
                       v,color,size*gVfxRng.range(0.7f,1.5f),life*gVfxRng.range(0.6f,1.2f)); }
 }
 static void ringParticles(Vector3 pos, Color color, int count, float radius, float size){
+    count=std::max(4,(int)(count*gParticleScale));
     for(int i=0;i<count;i++){ float a=6.2831853f*i/count;
         spawnParticle(PART_TRAIL,{pos.x+cosf(a)*radius,pos.y+0.02f,pos.z+sinf(a)*radius},
                       {cosf(a)*0.22f,0.05f,sinf(a)*0.22f},color,size,0.55f); }
@@ -8412,7 +8415,7 @@ struct GameState {
     bool owned[30][7]={}; int equippedSet=0; int weaponUpgrade=0; int enchant=0; int potions=2;
     int orders[4]={4,0,3,5}; int menu=0; int menuSel=0; // 1 inventario 2 villaggio
     float attackTimer=0, abilityCd=0, rollTimer=0, invuln=0, messageTimer=0, time=0, slowTimer=0;
-    float tempoTimer=9.0f; int tempoPhase=0; float auraTimer=0; int combo=0; float comboTimer=0; int missionsClaimed=0; // dungeon Tempo + aura gear
+    float tempoTimer=9.0f; int tempoPhase=0; float eventTimer=38.0f; float menuRepeat=0; float auraTimer=0; int combo=0; float comboTimer=0; int missionsClaimed=0; // dungeon Tempo + aura gear
     char message[160]=""; std::vector<Enemy> enemies; std::vector<Projectile> projectiles; BossState boss;
     bool objectiveDone=false, playerDead=false, completedRun=false; int kills=0;
     float volume=0.70f, musicVolume=0.32f, particleScale=1.0f, shakeScale=1.0f; bool muted=false;
@@ -8887,7 +8890,7 @@ static void playerAttack(Vector3 playerPos,float yaw,bool ability){
             gGame.runGold+=600; gameMessage("Piano Maestro: SET COMPLETO %s garantito!",GEAR_SETS[set].name); } } }
 }
 static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool nearVillage,bool autotest){
-    gGame.time+=dt; gGame.attackTimer=std::max(0.0f,gGame.attackTimer-dt); gGame.comboTimer-=dt; if(gGame.comboTimer<=0)gGame.combo=0; gGame.abilityCd=std::max(0.0f,gGame.abilityCd-dt);
+    gGame.time+=dt; gParticleScale=gGame.particleScale; gGame.attackTimer=std::max(0.0f,gGame.attackTimer-dt); gGame.comboTimer-=dt; if(gGame.comboTimer<=0)gGame.combo=0; gGame.abilityCd=std::max(0.0f,gGame.abilityCd-dt);
     gGame.rollTimer=std::max(0.0f,gGame.rollTimer-dt); gGame.invuln=std::max(0.0f,gGame.invuln-dt); gGame.messageTimer=std::max(0.0f,gGame.messageTimer-dt); gGame.slowTimer=std::max(0.0f,gGame.slowTimer-dt); gGame.villageClock+=dt;
     // Aura gear: set completo/incanto = particelle orbitanti colore set
     gGame.auraTimer-=dt;
@@ -8923,13 +8926,36 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
             if(gGame.villageProgress>=1.0f){gGame.villageProgress=0.05f;gGame.buildStage++;
                 gameMessage("Villaggio: nuovo stadio cantiere %d/24 completato",gGame.buildStage);} }
     }
-    // Menu: Start/Back o Tab inventario; Y/V villaggio quando vicino (o demo)
-    if(IsKeyPressed(KEY_TAB)||gameButton(GAMEPAD_BUTTON_MIDDLE_LEFT)||gameButton(GAMEPAD_BUTTON_MIDDLE_RIGHT)) gGame.menu=(gGame.menu==1?0:1);
-    if((IsKeyPressed(KEY_V)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_UP))&&!inDungeon&&(nearVillage||autotest)) gGame.menu=(gGame.menu==2?0:2);
+    // Menu controller Xbox: Back/Tab inventario, Start/P pausa-settings,
+    // Y/V servizi villaggio quando vicino. LB/RB cambiano scheda nel menu.
+    if(IsKeyPressed(KEY_TAB)||gameButton(GAMEPAD_BUTTON_MIDDLE_LEFT)){ gGame.menu=(gGame.menu==1?0:1); gGame.menuSel=0; playSfx(SFX_UI); }
+    if(IsKeyPressed(KEY_P)||gameButton(GAMEPAD_BUTTON_MIDDLE_RIGHT)){ gGame.menu=(gGame.menu==3?0:3); gGame.menuSel=0; playSfx(SFX_UI); }
+    if((IsKeyPressed(KEY_V)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_UP))&&!inDungeon&&(nearVillage||autotest)){ gGame.menu=(gGame.menu==2?0:2); gGame.menuSel=0; playSfx(SFX_UI); }
     if(gGame.menu!=0){
-        int maxSel=gGame.menu==1?29:7;
-        if(IsKeyPressed(KEY_DOWN)||gameButton(GAMEPAD_BUTTON_LEFT_FACE_DOWN))gGame.menuSel=(gGame.menuSel+1)%(maxSel+1);
-        if(IsKeyPressed(KEY_UP)||gameButton(GAMEPAD_BUTTON_LEFT_FACE_UP))gGame.menuSel=(gGame.menuSel+maxSel)%(maxSel+1);
+        int maxSel=gGame.menu==1?29:(gGame.menu==2?9:6);
+        // Navigazione: D-pad, frecce, stick sinistro con ripetizione controllata
+        gGame.menuRepeat-=dt; int nav=0;
+        float stickY=IsGamepadAvailable(0)?GetGamepadAxisMovement(0,GAMEPAD_AXIS_LEFT_Y):0.0f;
+        if(IsKeyPressed(KEY_DOWN)||gameButton(GAMEPAD_BUTTON_LEFT_FACE_DOWN))nav=1;
+        else if(IsKeyPressed(KEY_UP)||gameButton(GAMEPAD_BUTTON_LEFT_FACE_UP))nav=-1;
+        else if(fabsf(stickY)>0.55f&&gGame.menuRepeat<=0){nav=stickY>0?1:-1;gGame.menuRepeat=0.22f;}
+        if(nav){gGame.menuSel=(gGame.menuSel+nav+maxSel+1)%(maxSel+1);playSfx(SFX_UI,1.15f);}
+        if(gameButton(GAMEPAD_BUTTON_LEFT_TRIGGER_1)||gameButton(GAMEPAD_BUTTON_RIGHT_TRIGGER_1)){
+            int dir=gameButton(GAMEPAD_BUTTON_RIGHT_TRIGGER_1)?1:-1;
+            int tabs[3]={1,2,3}; int cur=gGame.menu==1?0:(gGame.menu==2?1:2);
+            if(!nearVillage&&inDungeon)tabs[1]=1; // niente servizi in dungeon
+            gGame.menu=tabs[(cur+dir+3)%3]; gGame.menuSel=0; playSfx(SFX_UI,0.9f); return; }
+        int adjust=0;
+        if(IsKeyPressed(KEY_RIGHT)||gameButton(GAMEPAD_BUTTON_LEFT_FACE_RIGHT))adjust=1;
+        if(IsKeyPressed(KEY_LEFT)||gameButton(GAMEPAD_BUTTON_LEFT_FACE_LEFT))adjust=-1;
+        if(adjust&&gGame.menu==3){
+            float step=0.1f*adjust;
+            if(gGame.menuSel==0)gGame.volume=std::clamp(gGame.volume+step,0.0f,1.0f);
+            else if(gGame.menuSel==1)gGame.musicVolume=std::clamp(gGame.musicVolume+step,0.0f,1.0f);
+            else if(gGame.menuSel==2)gGame.muted=!gGame.muted;
+            else if(gGame.menuSel==3)gGame.particleScale=std::clamp(gGame.particleScale+step,0.25f,1.5f);
+            else if(gGame.menuSel==4)gGame.shakeScale=std::clamp(gGame.shakeScale+step,0.0f,1.5f);
+            playSfx(SFX_UI,1.3f); saveGame(autotest); }
         bool confirm=IsKeyPressed(KEY_ENTER)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_DOWN);
         if(confirm)playSfx(SFX_UI);
         if(confirm&&gGame.menu==1){ if(ownedPieces(gGame.menuSel)>0){gGame.equippedSet=gGame.menuSel;gameMessage("Equipaggiato %s (%d/7)",GEAR_SETS[gGame.menuSel].name,ownedPieces(gGame.menuSel));} }
@@ -8946,9 +8972,26 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
                 else gameMessage("Bacheca: kill %d, villaggio Lv%d, cantiere %d/24",gGame.kills,gGame.villageLevel,gGame.buildStage); }
             else if(s==5){ int i=(gGame.active+1)%4; gGame.orders[i]=(gGame.orders[i]+1)%6; gameMessage("Ordine %s: raccogli %s",HERO_DEFS[i].name,ORDER_NAMES[gGame.orders[i]]); }
             else if(s==6){ resolveOrders(false); }
+            else if(s==7){ if(gGame.gold>=30){gGame.gold-=30;
+                    for(int i=0;i<4;i++)gGame.heroes[i].hp=HERO_DEFS[i].hp+(gGame.heroes[i].level-1)*12;
+                    burstParticles(playerPos,Color{120,255,150,255},60,0.4f,0.012f,1.2f,PART_HEAL);
+                    playSfx(SFX_POTION); gameMessage("Guaritore: party curato");
+                } else gameMessage("Guaritore: servono 30 oro"); }
+            else if(s==8){ if(gGame.materials[2]>=5&&gGame.materials[1]>=3){
+                    gGame.materials[2]-=5;gGame.materials[1]-=3;gGame.potions+=2;
+                    gGame.villageProgress+=0.5f;
+                    if(gGame.villageProgress>=1.0f&&gGame.buildStage<24){gGame.villageProgress-=1.0f;gGame.buildStage++;}
+                    burstParticles(playerPos,Color{255,190,120,255},90,0.7f,0.013f,1.5f,PART_LOOT);
+                    playSfx(SFX_LEVELUP); gameMessage("Festa villaggio: +2 pozioni, cantiere avanza");
+                } else gameMessage("Festa: servono 5 foglie + 3 carne"); }
             else { gGame.menu=0; }
             saveGame(autotest);
         }
+        if(confirm&&gGame.menu==3){
+            if(gGame.menuSel==2)gGame.muted=!gGame.muted;
+            else if(gGame.menuSel==5){saveGame(autotest);gameMessage("Salvataggio scritto (v2 + backup)");}
+            else if(gGame.menuSel==6)gGame.menu=0;
+            saveGame(autotest); }
         if(IsKeyPressed(KEY_ESCAPE)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT))gGame.menu=0;
         return;
     }
@@ -8963,6 +9006,44 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
     if(IsKeyPressed(KEY_K)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT)||gameButton(GAMEPAD_BUTTON_LEFT_TRIGGER_2)) gGame.rollTimer=0.32f;
     if((IsKeyPressed(KEY_H)||gameButton(GAMEPAD_BUTTON_LEFT_FACE_RIGHT))&&gGame.potions>0){gGame.potions--;gGame.heroes[gGame.active].hp=std::min(HERO_DEFS[gGame.active].hp+(gGame.heroes[gGame.active].level-1)*12,gGame.heroes[gGame.active].hp+45);gameMessage("Pozione usata"); playSfx(SFX_POTION); burstParticles(playerPos,Color{120,255,150,255},36,0.3f,0.011f,1.0f,PART_HEAL);}
     if(!inDungeon) return;
+    // Eventi dungeon periodici: santuario/imboscata/mercante/trappole/segreto/elite
+    gGame.eventTimer-=dt;
+    if(gGame.eventTimer<=0){ gGame.eventTimer=34.0f+gameRandf()*22.0f;
+        int ev=gameRand()%6;
+        if(ev==0){ float heal=35.0f;
+            gGame.heroes[gGame.active].hp=std::min(HERO_DEFS[gGame.active].hp+(gGame.heroes[gGame.active].level-1)*12,
+                                                  gGame.heroes[gGame.active].hp+heal);
+            burstParticles(playerPos,Color{150,255,190,255},70,0.45f,0.012f,1.4f,PART_HEAL);
+            playSfx(SFX_POTION); gameMessage("Evento: santuario, +35 HP"); }
+        else if(ev==1){ int spawned=0;
+            for(int k=0;k<3;k++){ Enemy e; float a=k*2.1f+gameRandf();
+                e.pos={playerPos.x+sinf(a)*0.42f,CUBE_SIZE,playerPos.z-cosf(a)*0.42f};
+                e.type=k%5; if(!dungeonWalkableWorld(e.pos.x,e.pos.z)||!enemySpawnClear(e.pos,enemyRadius(e)))continue;
+                int lvl=gGame.dungeonLevel[gGame.currentKind];
+                e.maxHp=e.hp=42*(1.0f+lvl*0.14f); e.dmg=4.5f+lvl*1.25f; e.speed=0.18f;
+                e.cooldown=0.5f; e.phase=a; e.pathTimer=0.15f; e.shotCd=1.1f;
+                gGame.enemies.push_back(e); spawned++; }
+            playSfx(SFX_BOSS,1.25f); gameMessage("Evento: imboscata, %d scheletri!",spawned); }
+        else if(ev==2){ int gold=60+gameRand()%90; gGame.runGold+=gold;
+            burstParticles(playerPos,Color{255,214,110,255},50,0.4f,0.011f,1.1f,PART_LOOT);
+            playSfx(SFX_LOOT); gameMessage("Evento: mercante errante, +%d oro run",gold); }
+        else if(ev==3){ damagePlayer(9.0f); gGame.runMaterials[gameRand()%6]+=3;
+            burstParticles(playerPos,Color{255,120,80,255},45,0.6f,0.012f,0.8f,PART_EMBER);
+            gameMessage("Evento: trappola! -HP ma +3 materiali"); }
+        else if(ev==4){ int mat=gameRand()%6; gGame.runMaterials[mat]+=4;
+            ringParticles(playerPos,Color{170,240,255,255},30,0.09f,0.011f);
+            playSfx(SFX_LOOT,1.2f); gameMessage("Evento: segreto, +4 %s",MATERIAL_NAMES[mat]); }
+        else { Enemy e; float a=gameRandf()*6.28318f;
+            e.pos={playerPos.x+sinf(a)*0.5f,CUBE_SIZE,playerPos.z-cosf(a)*0.5f};
+            e.type=gameRand()%5; e.elite=true;
+            if(dungeonWalkableWorld(e.pos.x,e.pos.z)&&enemySpawnClear(e.pos,enemyRadius(e))){
+                int lvl=gGame.dungeonLevel[gGame.currentKind];
+                e.maxHp=e.hp=150*(1.0f+lvl*0.16f); e.dmg=(6.0f+lvl*1.6f); e.speed=0.16f;
+                e.cooldown=0.6f; e.phase=a; e.pathTimer=0.15f; e.shotCd=1.0f;
+                gGame.enemies.push_back(e);
+                burstParticles(e.pos,Color{255,196,64,255},60,0.6f,0.013f,1.0f,PART_EMBER);
+                playSfx(SFX_BOSS,1.1f); gameMessage("Evento: scheletro elite in arrivo!"); } }
+    }
     for(auto&e:gGame.enemies){ if(!e.alive)continue; e.cooldown-=dt; e.shotCd-=dt; e.pathTimer-=dt;
         float dx=playerPos.x-e.pos.x,dz=playerPos.z-e.pos.z,dist=hypotf(dx,dz);
         bool ranged=(e.type==1||e.type==2);
@@ -10089,9 +10170,28 @@ static void drawGameUI(bool inDungeon,bool nearVillage){
             DrawRectangle(x+19,y+13,16,16,own?g.accent:Color{90,84,104,255});
             DrawText(GEAR_PIECES[pi],x-2,y+45,15,own?WHITE:Color{150,144,164,255});} }
     if(gGame.menu==2){ uiPanel(560,150,800,760); DrawText(TextFormat("VILLAGGIO Lv%d  cantiere %d/24  (%.0f%%)",gGame.villageLevel,gGame.buildStage,gGame.villageProgress*100),620,190,34,Color{255,224,150,255});
-        const char* items[8]={"Fabbro: potenzia arma (80 oro+2 minerali)","Incantatore: incanta (100 oro+1 cristallo)","Mercante: vendi materiali extra","Cucina: pozione (2 funghi+1 carne)","Bacheca missioni","Cambia ordine compagno","Ordini raccolta ora (60%)","Chiudi"};
-        for(int i=0;i<8;i++){int y=270+i*68;if(i==gGame.menuSel)DrawRectangle(610,y-8,700,52,Color{72,52,110,255});DrawText(items[i],630,y,27,WHITE);}
+        const char* items[10]={"Fabbro: potenzia arma (80 oro+2 minerali)","Incantatore: incanta (100 oro+1 cristallo)","Mercante: vendi materiali extra","Cucina: pozione (2 funghi+1 carne)","Bacheca missioni","Cambia ordine compagno","Ordini raccolta ora (60%)","Guaritore: cura party (30 oro)","Festa villaggio (5 foglie+3 carne)","Chiudi"};
+        for(int i=0;i<10;i++){int y=252+i*56;if(i==gGame.menuSel)DrawRectangle(610,y-8,700,52,Color{72,52,110,255});DrawText(items[i],630,y,27,WHITE);}
         DrawText(TextFormat("Oro %d  Funghi %d Carne %d Foglie %d Minerali %d Cristalli %d Essenze %d",gGame.gold,gGame.materials[0],gGame.materials[1],gGame.materials[2],gGame.materials[3],gGame.materials[4],gGame.materials[5]),610,835,23,Color{220,235,255,255}); }
+    if(gGame.menu==3){ uiPanel(560,170,800,720);
+        DrawText("PAUSA / SETTINGS",760,205,36,Color{255,224,150,255});
+        DrawText("LB/RB scheda - stick/D-pad - sinistra/destra regola - B chiudi",620,252,21,Color{210,220,255,255});
+        char rows[7][96];
+        snprintf(rows[0],96,"Volume effetti        %3.0f%%",gGame.volume*100);
+        snprintf(rows[1],96,"Volume musica         %3.0f%%",gGame.musicVolume*100);
+        snprintf(rows[2],96,"Audio muto            %s",gGame.muted?"SI":"NO");
+        snprintf(rows[3],96,"Particelle            %3.0f%%",gGame.particleScale*100);
+        snprintf(rows[4],96,"Camera shake          %3.0f%%",gGame.shakeScale*100);
+        snprintf(rows[5],96,"Salva ora (v2 + backup)");
+        snprintf(rows[6],96,"Chiudi");
+        for(int i=0;i<7;i++){int y=320+i*68;
+            if(i==gGame.menuSel)DrawRectangle(610,y-8,700,52,Color{72,52,110,255});
+            DrawText(rows[i],640,y,28,WHITE);
+            if(i<5&&i!=2){DrawRectangle(1050,y+8,220,16,Color{42,36,62,255});
+                float f=i==0?gGame.volume:(i==1?gGame.musicVolume:(i==3?gGame.particleScale/1.5f:gGame.shakeScale/1.5f));
+                DrawRectangle(1050,y+8,(int)(220*std::clamp(f,0.0f,1.0f)),16,Color{255,196,64,255});} }
+        DrawText(TextFormat("Villaggio Lv%d - dungeon max Lv%d - kill %d",gGame.villageLevel,
+            *std::max_element(gGame.dungeonLevel,gGame.dungeonLevel+5),gGame.kills),640,820,23,Color{220,235,255,255}); }
 }
 
 int main(int argc, char** argv) {
@@ -10494,6 +10594,7 @@ int main(int argc, char** argv) {
                 if(gGame.boss.active)gGame.boss.pos={gDunAltar.x*CUBE_SIZE,CUBE_SIZE,gDunAltar.y*CUBE_SIZE};
                 gGame.attackTimer=0.3f;
             } else if(strcmp(autotestView,"demogear")==0){ gGame.menu=1; gGame.menuSel=22; gGame.equippedSet=22; for(int i=0;i<7;i++)gGame.owned[22][i]=true; }
+            else if(strcmp(autotestView,"demosettings")==0){ gGame.menu=3; gGame.menuSel=3; }
             else if(strcmp(autotestView,"demovillage2")==0){ /* handled below surface */ }
             else if(strcmp(autotestView,"demovillage")==0){ /* handled below surface */ }
             else { // democombat / demotempo: nemici vicini allo spawn
@@ -11185,7 +11286,7 @@ int main(int argc, char** argv) {
             smoothedTarget.z + cosf(cameraYaw) * cosPitch * cameraDistance
         };
         camera.target = smoothedTarget;
-        if(gShake>0.01f){ float t=(float)GetTime()*47.0f; float a=gShake*0.012f;
+        if(gShake>0.01f){ float t=(float)GetTime()*47.0f; float a=gShake*gGame.shakeScale*0.012f;
             camera.position.x+=sinf(t)*a; camera.position.y+=cosf(t*1.31f)*a*0.7f; camera.position.z+=sinf(t*0.83f)*a; }
 
         // Collisione camera (solo superficie; dungeon cutaway): senza, la camera entrava in terreno, alberi e
