@@ -10271,7 +10271,10 @@ static void drawGameUI(bool inDungeon,bool nearVillage){
     DrawText(TextFormat("Oro %d  Pozioni %d  Villaggio Lv%d",gGame.gold+gGame.runGold,gGame.potions,gGame.villageLevel),28,322,22,Color{255,224,150,255});
     if(inDungeon){ const char* dh=TextFormat("%s Lv%d%s  Loot %d  Kill %d",dungeonKindName(gGame.currentKind),gGame.dungeonLevel[gGame.currentKind],gGame.master?"  MAESTRO":"",gGame.runGold,gGame.kills);
         if(gGame.boss.active&&gGame.boss.alive)DrawText(dh,28,356,22,Color{255,232,190,255}); else DrawText(dh,960-MeasureText(dh,26)/2,28,26,Color{255,232,190,255}); }
-    else if(nearVillage)DrawText("Villaggio vivo - Y/V servizi",760,28,26,Color{255,232,190,255});
+    else if(nearVillage){ DrawText("Villaggio vivo - Y/V servizi",760,28,26,Color{255,232,190,255});
+        DrawRectangle(760,62,400,10,Color{42,36,62,220});
+        DrawRectangle(760,62,(int)(400*std::clamp(gGame.villageProgress,0.0f,1.0f)),10,Color{255,196,64,255});
+        DrawText(TextFormat("Cantiere %d/24 - torna da un dungeon e sara' avanzato",gGame.buildStage),760,78,20,Color{235,228,255,255}); }
     const char* acts[5]={"X attacco","Y/RT abilita'","B/LT roll","LB/RB party","A interagisci"};
     for(int i=0;i<5;i++){int x=610+i*150;uiPanel(x,990,132,52);DrawText(acts[i],x+12,1005,20,WHITE);}
     if(inDungeon){ int alive=0; for(auto&e:gGame.enemies)if(e.alive)alive++;
@@ -10320,7 +10323,12 @@ static void drawGameUI(bool inDungeon,bool nearVillage){
     if(gGame.menu==2){ uiPanel(560,150,800,760); DrawText(TextFormat("VILLAGGIO Lv%d  cantiere %d/24  (%.0f%%)",gGame.villageLevel,gGame.buildStage,gGame.villageProgress*100),620,190,34,Color{255,224,150,255});
         const char* items[10]={"Fabbro: potenzia arma (80 oro+2 minerali)","Incantatore: incanta (100 oro+1 cristallo)","Mercante: vendi materiali extra","Cucina: pozione (2 funghi+1 carne)","Bacheca missioni","Cambia ordine compagno","Ordini raccolta ora (60%)","Guaritore: cura party (30 oro)","Festa villaggio (5 foglie+3 carne)","Chiudi"};
         for(int i=0;i<10;i++){int y=252+i*56;if(i==gGame.menuSel)DrawRectangle(610,y-8,700,52,Color{72,52,110,255});DrawText(items[i],630,y,27,WHITE);}
-        DrawText(TextFormat("Oro %d  Funghi %d Carne %d Foglie %d Minerali %d Cristalli %d Essenze %d",gGame.gold,gGame.materials[0],gGame.materials[1],gGame.materials[2],gGame.materials[3],gGame.materials[4],gGame.materials[5]),610,835,23,Color{220,235,255,255}); }
+        DrawText(TextFormat("Oro %d  Funghi %d Carne %d Foglie %d Minerali %d Cristalli %d Essenze %d",gGame.gold,gGame.materials[0],gGame.materials[1],gGame.materials[2],gGame.materials[3],gGame.materials[4],gGame.materials[5]),610,835,23,Color{220,235,255,255});
+        const char* nextBuild=gGame.buildStage>=24?"Villaggio completo: festa e abitanti al massimo":
+            gGame.buildStage<6?"Prossimo: nuove case e orti organici":
+            gGame.buildStage<12?"Prossimo: mercato, pozzo e lanterne":
+            gGame.buildStage<18?"Prossimo: piazza irregolare e servizi migliori":"Prossimo: case finali, animali e decorazioni";
+        DrawText(nextBuild,610,868,21,Color{170,255,190,255}); }
     if(gGame.menu==3){ uiPanel(560,170,800,720);
         DrawText("PAUSA / SETTINGS",760,205,36,Color{255,224,150,255});
         DrawText("LB/RB scheda - stick/D-pad - sinistra/destra regola - B chiudi",620,252,21,Color{210,220,255,255});
