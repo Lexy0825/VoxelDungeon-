@@ -1947,7 +1947,7 @@ enum LightKind : uint8_t { LIGHT_LANTERN = 0, LIGHT_CRYSTAL_CYAN = 1, LIGHT_CRYS
                            LIGHT_LAVA = 3, LIGHT_PORTAL = 4, LIGHT_WINDOW = 5, LIGHT_ALTAR = 6 };
 enum ParticleKind : uint8_t { PART_FIREFLY = 0, PART_LEAF = 1, PART_DUST = 2, PART_SMOKE = 3,
                               PART_SPARK = 4, PART_PORTAL = 5, PART_EMBER = 6, PART_SPLASH = 7,
-                              PART_BURST = 8, PART_TRAIL = 9, PART_HEAL = 10, PART_LOOT = 11, PART_RAIN = 12, PART_SNOW = 13 };
+                              PART_BURST = 8, PART_TRAIL = 9, PART_HEAL = 10, PART_LOOT = 11, PART_RAIN = 12, PART_SNOW = 13, PART_RUNE = 14 };
 
 // Sorgente di luce finta: colore, raggio in unita' mondo, intensita', flicker
 struct LightSource {
@@ -5397,6 +5397,12 @@ static void updateParticles(float dt, Vector3 playerPos, uint8_t playerBiome, bo
             case PART_RAIN: // pioggia veloce inclinata dal vento
                 p.pos.y -= 2.6f*dt; p.pos.x += cosf(gEnv.windAngle)*0.35f*dt; p.pos.z += sinf(gEnv.windAngle)*0.35f*dt;
                 p.alpha = 0.75f*fade; break;
+            case PART_RUNE: // runa ancestrale: orbita stretta salendo, pulsa
+                p.pos.y += 0.20f*dt;
+                p.pos.x += sinf(time*5.2f+p.seed)*0.30f*dt;
+                p.pos.z += cosf(time*5.2f+p.seed)*0.30f*dt;
+                p.size += sinf(time*7.0f+p.seed)*0.006f*dt;
+                p.alpha = fade; break;
             case PART_SNOW: // neve lenta ondeggiata
                 p.pos.y -= 0.28f*dt; p.pos.x += sinf(time*1.6f+p.seed)*0.14f*dt + cosf(gEnv.windAngle)*0.08f*dt;
                 p.pos.z += cosf(time*1.3f+p.seed)*0.12f*dt; p.alpha = 0.95f*fade; break;
@@ -8898,8 +8904,8 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
         if(n>=4){ float a=gGame.time*2.6f; Color ac=GEAR_SETS[gGame.equippedSet].accent;
             spawnParticle(PART_TRAIL,{playerPos.x+cosf(a)*0.075f,playerPos.y+0.03f+fabsf(sinf(gGame.time*3))*0.07f,playerPos.z+sinf(a)*0.075f},
                           {0,0.06f,0},ac,0.009f,0.7f);
-            if(n>=7) spawnParticle(PART_LOOT,{playerPos.x+cosf(a+3.14f)*0.075f,playerPos.y+0.05f,playerPos.z+sinf(a+3.14f)*0.075f},
-                          {0,0.10f,0},Color{255,214,110,255},0.009f,0.9f); } }
+            if(n>=7){ spawnParticle(PART_RUNE,{playerPos.x,playerPos.y+0.02f,playerPos.z},{0,0.05f,0},GEAR_SETS[gGame.equippedSet].accent,0.010f,1.5f); spawnParticle(PART_LOOT,{playerPos.x+cosf(a+3.14f)*0.075f,playerPos.y+0.05f,playerPos.z+sinf(a+3.14f)*0.075f},
+                          {0,0.10f,0},Color{255,214,110,255},0.009f,0.9f); } } }
     if(!inDungeon&&nearVillage&&gGame.auraTimer<=0.001f){
         for(int i=0;i<5;i++) spawnParticle(i%3==0?PART_LEAF:PART_FIREFLY,
             {playerPos.x+gameRandf()*2.6f-1.3f,playerPos.y+0.08f+gameRandf()*0.38f,playerPos.z+gameRandf()*2.6f-1.3f},
@@ -9135,6 +9141,7 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
             float a=gameRandf()*6.2831853f, rr=0.16f*bb.scale;
             spawnParticle(PART_TRAIL,{bb.pos.x+cosf(a)*rr,bb.pos.y+gameRandf()*0.30f*bb.scale,bb.pos.z+sinf(a)*rr},
                           {0,0.10f,0},BOSS_DEFS[bb.defIdx].glow,0.011f,0.9f);
+            spawnParticle(PART_RUNE,{bb.pos.x,bb.pos.y+0.04f,bb.pos.z},{0,0.06f,0},BOSS_DEFS[bb.defIdx].glow,0.013f,1.8f);
             if(ph==2) spawnParticle(PART_EMBER,{bb.pos.x+gameRandf()*0.2f-0.1f,bb.pos.y+0.05f,bb.pos.z+gameRandf()*0.2f-0.1f},
                           {0,0.22f,0},Color{255,90,60,255},0.010f,1.0f); } }
     resolveActorSeparation(playerPos);
@@ -9264,6 +9271,41 @@ static void drawHero(Vector3 pos,float yaw,int hero,float walkPhase,bool attacki
         DrawCube(P(sinf(a)*3.15f,6.35f+sinf(a*2)*.45f,cosf(a)*2.35f),.62*s,.62*s,.62*s,g.accent);
     }
 
+    // --- FIRMA UNICA SET: glifo 5 bit dal setIdx, rarita', stendardo, frammenti ---
+    {
+        int rarityTier=!strcmp(g.rarity,"Mitico")?5:!strcmp(g.rarity,"Leggendario")?4:
+                       !strcmp(g.rarity,"Epico")?3:!strcmp(g.rarity,"Raro")?2:
+                       !strcmp(g.rarity,"Non comune")?1:0;
+        // Glifo petto: 5 cubetti accesi/spenti = identita' visiva dei 30 set
+        if(has(3)) for(int i=0;i<5;i++){
+            bool on=((setIdx+1)>>i)&1;
+            DrawCube(P(-1.3f+i*0.65f,3.62f,1.72f),0.44f*s,0.44f*s,0.22f*s,
+                     on?g.accent:Color{44,40,58,255}); }
+        // Gemme rarita' sulla cintura: 1..6
+        if(has(3)) for(int i=0;i<=rarityTier;i++)
+            DrawCube(P((i-rarityTier*0.5f)*0.72f,2.85f,1.78f),0.4f*s,0.4f*s,0.24f*s,
+                     i==rarityTier?WHITE:GOLD);
+        // Stendardo schiena per set Epico+: asta, drappo a strisce, emblema
+        if(rarityTier>=3&&has(3)){
+            DrawCube(P(-2.55f,7.6f,-2.15f),0.34f*s,7.6f*s,0.34f*s,Color{92,64,40,255});
+            DrawCube(P(-2.55f,11.65f,-2.15f),0.72f*s,0.72f*s,0.72f*s,GOLD);
+            for(int i=0;i<4;i++)
+                DrawCube(P(-1.55f,10.55f-i*1.05f,-2.2f+sinf(gGame.time*3.0f+i+setIdx)*0.14f),
+                         1.75f*s,0.95f*s,0.24f*s,i%2?g.secondary:g.primary);
+            DrawCube(P(-1.55f,9.5f,-2.42f),0.72f*s,0.72f*s,0.2f*s,g.accent);
+        }
+        // Frammenti orbitanti: numero = rarita', forma/colore dal set
+        if(has(6)&&rarityTier>=2){
+            int shards=rarityTier+1;
+            for(int i=0;i<shards;i++){ float a=gGame.time*1.9f+i*6.28318f/shards+setIdx;
+                DrawCube(P(sinf(a)*4.15f,6.9f+sinf(a*2.0f)*0.85f,cosf(a)*3.15f),
+                         0.52f*s,(0.95f+0.18f*(i%3))*s,0.52f*s,i%2?g.accent:GOLD); }
+        }
+        // Piume/cristalli elmo extra per Leggendario/Mitico
+        if(has(2)&&rarityTier>=4) for(int side=-1;side<=1;side+=2) for(int i=0;i<3;i++)
+            DrawCube(P(side*(2.15f+i*0.62f),9.35f+i*0.72f,-0.55f-i*0.3f),
+                     0.46f*s,1.25f*s,0.4f*s,i%2?WHITE:g.accent);
+    }
     // --- MICRO-DETTAGLIO 1/16-1/32 reference finale Leonardo ---
     // Capelli/ciuffi, viso, mantello segmentato, trim armature, rivetti, cuciture.
     {
@@ -9632,6 +9674,45 @@ static void drawBoss(float time){
               for(int i=0;i<8;i++){ float aa=a+i*0.785f;
                   voxBox(p,(side*7.6f+cosf(aa)*1.9f)*s,(9.2f+sinf(aa)*1.9f)*s,-1.6f*s,0.72f*s,0.72f*s,0.5f*s,i%2?GOLD:acc); } }
       } }
+    // Artefatto impugnato per categoria + monoliti glifo defIdx (25 firme)
+    { int kind=b.defIdx/5, tier=b.defIdx%5;
+      float hx=7.4f, hy=8.2f+sinf(time*2.1f)*0.45f;
+      if(kind==0){ // cristallo-prisma fluttuante
+          voxBox(p,hx*s,hy*s,1.6f*s,1.5f*s,2.6f*s,1.5f*s,glow);
+          voxBox(p,hx*s,(hy+1.9f)*s,1.6f*s,0.8f*s,1.4f*s,0.8f*s,WHITE);
+      } else if(kind==1){ // ramo vivo con foglie/fiori
+          voxBox(p,hx*s,(hy-1.6f)*s,1.6f*s,0.65f*s,5.6f*s,0.65f*s,Color{96,66,40,255});
+          for(int i=0;i<5;i++)voxBox(p,(hx+sinf(i*2.4f)*1.15f)*s,(hy+0.8f+i*0.72f)*s,1.6f*s,
+              1.05f*s,1.05f*s,1.05f*s,i%2?Color{86,160,74,255}:Color{240,160,190,255});
+      } else if(kind==2){ // martello/meteorite braci
+          voxBox(p,hx*s,(hy-1.8f)*s,1.6f*s,0.8f*s,6.2f*s,0.8f*s,dark);
+          voxBox(p,hx*s,(hy+2.2f)*s,1.6f*s,3.4f*s,2.5f*s,2.5f*s,Color{112,108,116,255});
+          voxBox(p,hx*s,(hy+2.2f)*s,3.0f*s,1.7f*s,1.0f*s,0.4f*s,Color{255,130,44,255});
+      } else if(kind==3){ // occhio void con anello
+          voxBox(p,hx*s,hy*s,1.6f*s,2.0f*s,2.0f*s,1.2f*s,WHITE);
+          voxBox(p,hx*s,hy*s,2.35f*s,0.95f*s,0.95f*s,0.5f*s,Color{255,45,45,255});
+          for(int i=0;i<10;i++){float a=time*1.6f+i*0.628f;
+              voxBox(p,(hx+cosf(a)*2.35f)*s,(hy+sinf(a)*2.35f)*s,1.6f*s,0.55f*s,0.55f*s,0.55f*s,i%2?GOLD:glow);}
+      } else { // clessidra ancestrale
+          voxBox(p,hx*s,(hy+1.9f)*s,1.6f*s,2.3f*s,0.55f*s,0.7f*s,GOLD);
+          voxBox(p,hx*s,(hy-1.9f)*s,1.6f*s,2.3f*s,0.55f*s,0.7f*s,GOLD);
+          voxBox(p,hx*s,hy*s,1.6f*s,0.65f*s,3.4f*s,0.55f*s,Color{240,226,196,255});
+          voxBox(p,hx*s,(hy-1.15f)*s,1.85f*s,1.35f*s,0.95f*s,0.4f*s,Color{214,170,84,255});
+      }
+      // Monoliti orbitanti: 5 bit defIdx accesi = firma leggibile del boss
+      for(int i=0;i<5;i++){ float a=time*0.42f+i*1.2566f;
+          bool on=((b.defIdx+1)>>i)&1;
+          float rr=13.2f+tier*0.55f;
+          voxBox(p,cosf(a)*rr*s,(6.2f+sinf(time*1.4f+i)*1.5f)*s,sinf(a)*rr*s,
+                 1.05f*s,(on?3.4f:1.7f)*s,0.62f*s,on?glow:dark);
+          if(on)voxBox(p,cosf(a)*rr*s,(8.35f+sinf(time*1.4f+i)*1.5f)*s,sinf(a)*rr*s,
+                       0.62f*s,0.62f*s,0.62f*s,WHITE); }
+      // Anelli aura a terra: 1 + tier
+      for(int ring=0;ring<=tier;ring++){
+          float rr=(10.5f+ring*1.85f)*s;
+          DrawCircle3D(Vector3{p.x,CUBE_SIZE*1.16f+ring*0.004f,p.z},rr,Vector3{1,0,0},90,
+                       ring%2?acc:glow); }
+    }
     if(b.phase==2){ voxBox(p,0,15.0f*s,0,1.7f*s,1.7f*s,1.7f*s,Color{255,60,50,255});
         eyeRing(0,8.2f,-2.6f,8.8f,0.25f,Color{255,70,60,255}); }
 }
