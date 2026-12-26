@@ -5517,21 +5517,27 @@ static void updateParticles(float dt, Vector3 playerPos, uint8_t playerBiome, bo
 // Semplice e sicuro: nessuna mesh, nessun buffer, nessuno stato GL da gestire.
 static void drawParticles(Vector3 playerPos, Camera3D camera) {
     if (!ENABLE_VFX) return;
+    // Night 36: una sola proiezione per particella (lato stimato da
+    // distanza camera + fovy), tempo e schermo fuori dal loop.
+    const float tNow = (float)GetTime();
+    const float scrW = (float)GetScreenWidth(), scrH = (float)GetScreenHeight();
+    const float sideK = scrH / (2.0f * tanf(camera.fovy * 0.5f * 0.0174533f));
     for (int i = 0; i < MAX_PARTICLES; i++) {
         const Particle& p = gParticles[i];
         if (!p.active) continue;
         float dx = p.pos.x - playerPos.x, dz = p.pos.z - playerPos.z;
-        if (dx * dx + dz * dz > 18.0f * 18.0f) continue; // fuori vista: non disegnata
-        // Proiezione sullo schermo: centro e punto a fine lato per la dimensione in pixel
+        if (dx * dx + dz * dz > 6.0f * 6.0f) continue; // oltre la vista utile
         Vector2 sc = GetWorldToScreen(p.pos, camera);
-        Vector3 topWorld = { p.pos.x, p.pos.y + p.size, p.pos.z };
-        Vector2 st = GetWorldToScreen(topWorld, camera);
-        float side = fabsf(sc.y - st.y); // lato apparente in pixel
+        float cdx = p.pos.x - camera.position.x;
+        float cdy = p.pos.y - camera.position.y;
+        float cdz = p.pos.z - camera.position.z;
+        float camDist = sqrtf(cdx*cdx + cdy*cdy + cdz*cdz);
+        float side = sideK * p.size / std::max(0.05f, camDist); // lato in pixel
         if (side < 1.6f) side = 1.6f;    // minimo visibile
         if (side > 30.0f) side = 30.0f;  // massimo: mai un blocco gigante
         // Salta le particelle proiettate fuori schermo (dietro la camera o ai bordi)
-        if (sc.x < -70.0f || sc.x > (float)GetScreenWidth() + 70.0f ||
-            sc.y < -70.0f || sc.y > (float)GetScreenHeight() + 70.0f) continue;
+        if (sc.x < -70.0f || sc.x > scrW + 70.0f ||
+            sc.y < -70.0f || sc.y > scrH + 70.0f) continue;
         float a = std::clamp(p.alpha, 0.0f, 1.0f);
         unsigned char alpha = (unsigned char)(255.0f * a);
         if (alpha < 12) continue;
@@ -5541,7 +5547,7 @@ static void drawParticles(Vector3 playerPos, Camera3D camera) {
                         (unsigned char)(p.color.b + (255 - p.color.b) * 0.35f), alpha };
         float x = sc.x - side * 0.5f, y = sc.y - side * 0.5f;
         // Night 27: forma per tipo, non solo quadratini (dettaglio Minecraft Dungeons)
-        float t = (float)GetTime();
+        float t = tNow;
         if (p.kind == PART_RAIN) { // striscia verticale inclinata dal vento
             float lean = cosf(gEnv.windAngle) * side * 1.6f;
             DrawLineEx(Vector2{ sc.x - lean, sc.y - side * 2.2f }, Vector2{ sc.x + lean, sc.y + side * 2.2f },
