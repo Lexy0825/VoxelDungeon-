@@ -10283,7 +10283,7 @@ static void drawGameUI(bool inDungeon,bool nearVillage){
     if(gGame.slowTimer>0)DrawText("TEMPO RALLENTATO",28,356,22,Color{150,240,230,255});
     if(gGame.abilityCd>0)DrawText(TextFormat("Abilita' %.1fs",gGame.abilityCd),610,962,20,Color{190,220,255,255});
     if(gGame.boss.active&&gGame.boss.alive){ uiPanel(520,52,880,96); DrawText(gGame.boss.name,960-MeasureText(gGame.boss.name,34)/2,64,34,Color{255,220,190,255});
-        const char* bs=TextFormat("%s | %s | debolezza %s",gGame.boss.title,BOSS_PATTERN_NAMES[gGame.boss.pattern],HERO_DEFS[gGame.boss.weakness].name);
+        const char* bs=TextFormat("%s | fase %d/3 | %s | debolezza %s",gGame.boss.title,(int)gGame.boss.phase+1,BOSS_PATTERN_NAMES[gGame.boss.pattern],HERO_DEFS[gGame.boss.weakness].name);
         DrawText(bs,960-MeasureText(bs,20)/2,104,20,Color{235,220,255,255});
         DrawRectangle(560,132,800,14,Color{50,24,34,255});DrawRectangle(560,132,(int)(800*std::clamp(gGame.boss.hp/gGame.boss.maxHp,0.0f,1.0f)),14,Color{235,60,60,255});
         for(int i=1;i<3;i++)DrawRectangle(560+i*266,128,3,22,WHITE); }
@@ -10308,7 +10308,8 @@ static void drawGameUI(bool inDungeon,bool nearVillage){
         for(int i=0;i<30;i++){int col=i/15,row=i%15,x=380+col*610,y=132+row*48;const GearSetDef&g=GEAR_SETS[i];
             if(i==gGame.menuSel)DrawRectangle(x-10,y-5,580,44,Color{72,52,110,255});
             DrawRectangle(x,y,30,30,g.primary);DrawRectangle(x+7,y+7,16,16,g.accent);
-            DrawText(TextFormat("%s %d/7 %s",g.name,ownedPieces(i),g.rarity),x+42,y+2,22,i==gGame.equippedSet?GOLD:WHITE);}
+            const char* rarTag=!strcmp(g.rarity,"Mitico")?"[M]":!strcmp(g.rarity,"Leggendario")?"[L]":!strcmp(g.rarity,"Epico")?"[E]":!strcmp(g.rarity,"Raro")?"[R]":!strcmp(g.rarity,"Non comune")?"[NC]":"[C]";
+            DrawText(TextFormat("%s %s %d/7 %s",rarTag,g.name,ownedPieces(i),g.rarity),x+42,y+2,22,i==gGame.equippedSet?GOLD:WHITE);}
         const GearSetDef&g=GEAR_SETS[gGame.menuSel];
         DrawText(TextFormat("%s | %s | %d oro | DMG %.0f DEF %.0f SPD %.1f CRIT %.0f MAG %.0f",g.type,g.material,g.price,g.dmg,g.def,g.spd,g.crit,g.mag),380,862,24,WHITE);
         DrawText(TextFormat("Bonus 2: %s   4: %s   7: %s",g.bonus2,g.bonus4,g.bonus7),380,892,22,Color{190,230,255,255});
