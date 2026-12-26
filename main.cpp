@@ -8927,7 +8927,10 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
             i%3==0?Color{150,230,130,255}:Color{255,224,150,255},0.009f,3.2f);
         spawnParticle(PART_SPARK,
             {playerPos.x+gameRandf()*2.0f-1.0f,playerPos.y+0.16f+gameRandf()*0.3f,playerPos.z+gameRandf()*2.0f-1.0f},
-            {0,0.05f,0},Color{255,240,190,255},0.007f,1.8f); }
+            {0,0.05f,0},Color{255,240,190,255},0.007f,1.8f);
+        if(gGame.buildStage<24)for(int i=0;i<2;i++)spawnParticle(PART_DUST, // polvere cantiere vivo
+            {playerPos.x+gameRandf()*3.2f-1.6f,playerPos.y+0.10f+gameRandf()*0.35f,playerPos.z+gameRandf()*3.2f-1.6f},
+            {0.02f,0.035f,0},Color{214,188,150,255},0.010f,2.4f); }
     // Ambiente dungeon denso per tipo: rune, braci, foglie, sabbia, cristalli
     if(inDungeon&&gGame.auraTimer<=0.001f){
         static const Color dunAmb[5]={{140,240,255,255},{150,255,150,255},{255,160,80,255},{210,140,255,255},{255,230,170,255}};
@@ -10186,8 +10189,12 @@ static void drawVillageLife(float time){
         float speed=0.055f+(i%4)*0.014f; float a=time*speed+i*2.399f;
         float rx=24+(i%4)*11,rz=17+(i%3)*9;
         float ox=cosf(a)*rx+sinf(a*3+i)*3.0f,oz=sinf(a)*rz+cosf(a*2+i)*2.5f;
-        drawHero(Vector3{gx+ox*u,groundAt(ox,oz),gz+oz*u},atan2f(-sinf(a),-cosf(a)),
-                 i%4,time*6.5f+i*1.7f,false,true,(i*5+1)%30);
+        Vector3 npcPos{gx+ox*u,groundAt(ox,oz),gz+oz*u};
+        drawHero(npcPos,atan2f(-sinf(a),-cosf(a)),i%4,time*6.5f+i*1.7f,false,true,(i*5+1)%30);
+        if(i%3==(int)(time*0.25f)%3){ float by=13.5f*u+sinf(time*3+i)*0.35f*u; // bolla dialogo voxel
+            voxBox(npcPos,0,by,0,5.2f*u,2.6f*u,0.7f*u,Color{248,244,232,235});
+            voxBox(npcPos,-1.1f*u,by-1.7f*u,0,0.9f*u,1.1f*u,0.6f*u,Color{248,244,232,235});
+            for(int d=0;d<3;d++)voxBox(npcPos,(-1.5f+d*1.5f)*u,by,0.45f*u,0.75f*u,0.75f*u,0.3f*u,Color{92,52,150,255}); }
     }
     drawHero(Vector3{gx+13*u,groundAt(13,-21),gz-21*u},3.14159f,1,sinf(time*2)*0.4f,false,true,26);
     float patrolA=time*0.10f;
@@ -10290,6 +10297,9 @@ static void drawGameUI(bool inDungeon,bool nearVillage){
         const GearSetDef&g=GEAR_SETS[gGame.menuSel];
         DrawText(TextFormat("%s | %s | %d oro | DMG %.0f DEF %.0f SPD %.1f CRIT %.0f MAG %.0f",g.type,g.material,g.price,g.dmg,g.def,g.spd,g.crit,g.mag),380,862,24,WHITE);
         DrawText(TextFormat("Bonus 2: %s   4: %s   7: %s",g.bonus2,g.bonus4,g.bonus7),380,892,22,Color{190,230,255,255});
+        { const GearSetDef&eq=GEAR_SETS[gGame.equippedSet];
+          DrawText(TextFormat("vs equipaggiato %s: DMG %+.0f DEF %+.0f CRIT %+.0f MAG %+.0f  peso %.0f",
+              eq.name,g.dmg-eq.dmg,g.def-eq.def,g.crit-eq.crit,g.mag-eq.mag,g.weight),980,862,22,Color{170,255,190,255}); }
         for(int pi=0;pi<7;pi++){int x=380+pi*92,y=918;bool own=gGame.owned[gGame.menuSel][pi];
             DrawRectangle(x,y,54,42,own?g.primary:Color{42,38,54,255});
             DrawRectangle(x+8,y+7,38,28,own?g.secondary:Color{58,52,72,255});
