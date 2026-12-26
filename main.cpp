@@ -8909,7 +8909,10 @@ static void playerAttack(Vector3 playerPos,float yaw,bool ability){
             if(e.hp<=0){e.alive=false;gGame.kills++; playSfx(SFX_LOOT,0.9f);
             burstParticles(e.pos,Color{220,214,196,255},42,0.8f,0.014f,0.9f);
             ringParticles(e.pos,Color{255,214,110,255},18,0.05f,0.011f);
-            burstParticles(e.pos,Color{255,214,80,255},16,0.35f,0.011f,1.1f,PART_LOOT);gGame.runGold+=e.elite?90:18;gGame.runMaterials[gameRand()%6]+=e.elite?3:1;
+            burstParticles(e.pos,Color{255,214,80,255},16,0.35f,0.011f,1.1f,PART_LOOT);
+            // Night 25: anima scheletro che sale (elite piu' densa e dorata)
+            burstParticles({e.pos.x,e.pos.y+0.10f,e.pos.z},e.elite?Color{255,214,110,255}:Color{170,225,255,255},e.elite?26:12,0.16f,0.011f,1.7f,PART_RUNE);
+            gGame.runGold+=e.elite?90:18;gGame.runMaterials[gameRand()%6]+=e.elite?3:1;
             if(e.elite)awardGearPiece((gGame.currentKind*5+gGame.dungeonLevel[gGame.currentKind])%30,gameRand()%7,true);} } }
     if(gGame.boss.active&&gGame.boss.alive){ float dist=hypotf(gGame.boss.pos.x-playerPos.x,gGame.boss.pos.z-playerPos.z);
             if(dist<range+0.24f*gGame.boss.scale){ float bdmg=dmg*(gGame.active==gGame.boss.weakness?1.38f:1.0f); gGame.boss.hp-=bdmg;
