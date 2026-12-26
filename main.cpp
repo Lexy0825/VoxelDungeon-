@@ -22,6 +22,7 @@
 #include <unordered_map>
 #include <queue>
 #include <tuple>
+#include <string>
 #include "debug_shared.h"
 
 // ----------------------------------------------------------------------------
@@ -8414,6 +8415,7 @@ struct GameState {
     float tempoTimer=9.0f; int tempoPhase=0; float auraTimer=0; int combo=0; float comboTimer=0; int missionsClaimed=0; // dungeon Tempo + aura gear
     char message[160]=""; std::vector<Enemy> enemies; std::vector<Projectile> projectiles; BossState boss;
     bool objectiveDone=false, playerDead=false, completedRun=false; int kills=0;
+    float volume=0.70f, musicVolume=0.32f, particleScale=1.0f, shakeScale=1.0f; bool muted=false;
     uint32_t rng=12345;
 };
 static GameState gGame;
@@ -8435,25 +8437,213 @@ static void initGame(uint32_t seed){
     gGame.owned[1][0]=gGame.owned[1][2]=true; gGame.owned[2][0]=true;
     gameMessage("Villaggio vivo: scegli dungeon, ordini ai compagni, torna con loot");
 }
+// --- Salvataggio v2: header, checksum, scrittura atomica tmp+rename, backup .bak ---
+static uint32_t saveChecksum(const std::string& body){
+    uint32_t h=2166136261u; for(unsigned char c:body){h^=c;h*=16777619u;} return h;
+}
+static std::string serializeGame(const GameState& g){
+    char buf[512]; std::string out;
+    auto line=[&](const char* fmt,...){ va_list ap; va_start(ap,fmt);
+        vsnprintf(buf,sizeof(buf),fmt,ap); va_end(ap); out+=buf; out+='\n'; };
+    line("gold %d",g.gold);
+    line("village %d %d %.4f",g.villageLevel,g.buildStage,g.villageProgress);
+    line("gear %d %d %d %d",g.equippedSet,g.weaponUpgrade,g.enchant,g.potions);
+    line("dungeon %d %d %d %d %d",g.dungeonLevel[0],g.dungeonLevel[1],g.dungeonLevel[2],g.dungeonLevel[3],g.dungeonLevel[4]);
+    line("materials %d %d %d %d %d %d",g.materials[0],g.materials[1],g.materials[2],g.materials[3],g.materials[4],g.materials[5]);
+    line("party %d %d %d %d %d %d",g.active,g.orders[0],g.orders[1],g.orders[2],g.orders[3],g.missionsClaimed);
+    line("settings %.3f %.3f %.3f %.3f %d",g.volume,g.musicVolume,g.particleScale,g.shakeScale,g.muted?1:0);
+    for(int i=0;i<4;i++) line("hero %d %d %d %.1f",i,g.heroes[i].level,g.heroes[i].xp,g.heroes[i].hp);
+    for(int set=0;set<30;set++){ std::string bits; for(int i=0;i<7;i++)bits+=g.owned[set][i]?'1':'0';
+        line("set %d %s",set,bits.c_str()); }
+    return out;
+}
+static bool deserializeGameV2(const std::string& text,GameState& g){
+    const char* hdr="VOXELDUNGEON_SAVE_V2\n";
+    if(text.rfind(hdr,0)!=0) return false;
+    size_t nl=text.find('\n',strlen(hdr)); if(nl==std::string::npos)return false;
+    unsigned want=0; if(sscanf(text.c_str()+strlen(hdr),"checksum %u",&want)!=1)return false;
+    std::string body=text.substr(nl+1);
+    if(saveChecksum(body)!=(uint32_t)want) return false;
+    GameState t=g; // applica solo se tutto il payload e' coerente
+    const char* cur=body.c_str();
+    char key[32]; int consumed=0;
+    while(*cur){
+        if(sscanf(cur,"%31s%n",key,&consumed)!=1) break;
+        const char* rest=cur+consumed;
+        if(!strcmp(key,"gold")){ if(sscanf(rest,"%d",&t.gold)!=1)return false; }
+        else if(!strcmp(key,"village")){ if(sscanf(rest,"%d %d %f",&t.villageLevel,&t.buildStage,&t.villageProgress)!=3)return false; }
+        else if(!strcmp(key,"gear")){ if(sscanf(rest,"%d %d %d %d",&t.equippedSet,&t.weaponUpgrade,&t.enchant,&t.potions)!=4)return false; }
+        else if(!strcmp(key,"dungeon")){ if(sscanf(rest,"%d %d %d %d %d",&t.dungeonLevel[0],&t.dungeonLevel[1],&t.dungeonLevel[2],&t.dungeonLevel[3],&t.dungeonLevel[4])!=5)return false; }
+        else if(!strcmp(key,"materials")){ if(sscanf(rest,"%d %d %d %d %d %d",&t.materials[0],&t.materials[1],&t.materials[2],&t.materials[3],&t.materials[4],&t.materials[5])!=6)return false; }
+        else if(!strcmp(key,"party")){ if(sscanf(rest,"%d %d %d %d %d %d",&t.active,&t.orders[0],&t.orders[1],&t.orders[2],&t.orders[3],&t.missionsClaimed)!=6)return false; }
+        else if(!strcmp(key,"settings")){ int m=0; if(sscanf(rest,"%f %f %f %f %d",&t.volume,&t.musicVolume,&t.particleScale,&t.shakeScale,&m)!=5)return false; t.muted=m!=0; }
+        else if(!strcmp(key,"hero")){ int i,lv,xp; float hp;
+            if(sscanf(rest,"%d %d %d %f",&i,&lv,&xp,&hp)!=4||i<0||i>3)return false;
+            t.heroes[i].level=lv;t.heroes[i].xp=xp;t.heroes[i].hp=hp; }
+        else if(!strcmp(key,"set")){ int set; char bits[16];
+            if(sscanf(rest,"%d %15s",&set,bits)!=2||set<0||set>29||strlen(bits)!=7)return false;
+            for(int i=0;i<7;i++)t.owned[set][i]=bits[i]=='1'; }
+        else return false;
+        const char* eol=strchr(cur,'\n'); if(!eol)break; cur=eol+1;
+    }
+    t.gold=std::clamp(t.gold,0,9999999); t.villageLevel=std::clamp(t.villageLevel,1,30);
+    t.buildStage=std::clamp(t.buildStage,0,24); t.villageProgress=std::clamp(t.villageProgress,0.0f,1.0f);
+    t.equippedSet=std::clamp(t.equippedSet,0,29); t.weaponUpgrade=std::clamp(t.weaponUpgrade,0,20);
+    t.enchant=std::clamp(t.enchant,0,20); t.potions=std::clamp(t.potions,0,99);
+    t.active=std::clamp(t.active,0,3); t.missionsClaimed=std::clamp(t.missionsClaimed,0,99);
+    for(int i=0;i<5;i++)t.dungeonLevel[i]=std::clamp(t.dungeonLevel[i],1,999);
+    for(int i=0;i<6;i++)t.materials[i]=std::clamp(t.materials[i],0,99999);
+    for(int i=0;i<4;i++){t.orders[i]=std::clamp(t.orders[i],0,5);
+        t.heroes[i].level=std::clamp(t.heroes[i].level,1,999);
+        t.heroes[i].xp=std::clamp(t.heroes[i].xp,0,999999);
+        t.heroes[i].hp=std::clamp(t.heroes[i].hp,1.0f,HERO_DEFS[i].hp+(t.heroes[i].level-1)*12.0f);}
+    t.volume=std::clamp(t.volume,0.0f,1.0f); t.musicVolume=std::clamp(t.musicVolume,0.0f,1.0f);
+    t.particleScale=std::clamp(t.particleScale,0.25f,1.5f); t.shakeScale=std::clamp(t.shakeScale,0.0f,1.5f);
+    g=t; return true;
+}
+static bool readWholeFile(const char* path,std::string& out){
+    FILE* f=fopen(path,"rb"); if(!f)return false;
+    char buf[4096]; size_t n; out.clear();
+    while((n=fread(buf,1,sizeof(buf),f))>0)out.append(buf,n);
+    fclose(f); return true;
+}
+static bool writeWholeFile(const char* path,const std::string& data){
+    FILE* f=fopen(path,"wb"); if(!f)return false;
+    bool ok=fwrite(data.data(),1,data.size(),f)==data.size();
+    if(fclose(f)!=0)ok=false; return ok;
+}
 static void saveGame(bool autotest){
-    if(autotest) return; FILE* f=fopen("voxeldungeon_save.txt","w"); if(!f)return;
-    fprintf(f,"%d %d %d %d %d %d %d %d %d %d %d\n",gGame.gold,gGame.villageLevel,gGame.buildStage,gGame.equippedSet,gGame.weaponUpgrade,gGame.enchant,gGame.potions,gGame.dungeonLevel[0],gGame.dungeonLevel[1],gGame.dungeonLevel[2],gGame.dungeonLevel[3]);
-    fprintf(f,"%d\n",gGame.dungeonLevel[4]);
-    for(int i=0;i<6;i++) fprintf(f,"%d ",gGame.materials[i]); fprintf(f,"\n");
-    for(int i=0;i<4;i++) fprintf(f,"%d %d %.0f\n",gGame.heroes[i].level,gGame.heroes[i].xp,gGame.heroes[i].hp);
-    for(int s=0;s<30;s++){ for(int i=0;i<7;i++) fputc(gGame.owned[s][i]?'1':'0',f); fputc('\n',f); }
-    fclose(f);
+    if(autotest) return;
+    std::string body=serializeGame(gGame);
+    char hdr[96]; snprintf(hdr,sizeof(hdr),"VOXELDUNGEON_SAVE_V2\nchecksum %u\n",saveChecksum(body));
+    std::string data=std::string(hdr)+body;
+    std::string previous;
+    if(readWholeFile("voxeldungeon_save.txt",previous)&&!previous.empty())
+        writeWholeFile("voxeldungeon_save.bak",previous); // ultimo salvataggio buono
+    if(!writeWholeFile("voxeldungeon_save.tmp",data))return;
+    remove("voxeldungeon_save.txt");
+    if(rename("voxeldungeon_save.tmp","voxeldungeon_save.txt")!=0)
+        writeWholeFile("voxeldungeon_save.txt",data); // fallback filesystem ostile
+}
+static bool loadLegacySave(const std::string& text){
+    const char* cur=text.c_str(); int a,b,c,d,e,g,h,i,j,k,l,used=0;
+    if(sscanf(cur,"%d %d %d %d %d %d %d %d %d %d %d%n",&a,&b,&c,&d,&e,&g,&h,&i,&j,&k,&l,&used)!=11)return false;
+    cur+=used;
+    gGame.gold=a;gGame.villageLevel=b;gGame.buildStage=c;gGame.equippedSet=std::clamp(d,0,29);
+    gGame.weaponUpgrade=e;gGame.enchant=g;gGame.potions=h;
+    gGame.dungeonLevel[0]=i;gGame.dungeonLevel[1]=j;gGame.dungeonLevel[2]=k;gGame.dungeonLevel[3]=l;
+    int t; if(sscanf(cur,"%d%n",&t,&used)==1){gGame.dungeonLevel[4]=t;cur+=used;}
+    for(int m=0;m<6;m++) if(sscanf(cur,"%d%n",&gGame.materials[m],&used)==1)cur+=used;
+    for(int m=0;m<4;m++){int lv,xp;float hp;
+        if(sscanf(cur,"%d %d %f%n",&lv,&xp,&hp,&used)==3){gGame.heroes[m].level=lv;gGame.heroes[m].xp=xp;gGame.heroes[m].hp=hp;cur+=used;}}
+    char line[32]; for(int set=0;set<30;set++)
+        if(sscanf(cur,"%31s%n",line,&used)==1){cur+=used;
+            for(int pp=0;pp<7&&line[pp];pp++)gGame.owned[set][pp]=line[pp]=='1';}
+    return true;
 }
 static void loadGame(bool autotest){
-    if(autotest) return; FILE* f=fopen("voxeldungeon_save.txt","r"); if(!f)return;
-    int a,b,c,d,e,g,h,i,j,k,l; if(fscanf(f,"%d %d %d %d %d %d %d %d %d %d %d",&a,&b,&c,&d,&e,&g,&h,&i,&j,&k,&l)==11){
-        gGame.gold=a;gGame.villageLevel=b;gGame.buildStage=c;gGame.equippedSet=std::clamp(d,0,29);gGame.weaponUpgrade=e;gGame.enchant=g;gGame.potions=h;
-        gGame.dungeonLevel[0]=i;gGame.dungeonLevel[1]=j;gGame.dungeonLevel[2]=k;gGame.dungeonLevel[3]=l;
-        int t; if(fscanf(f,"%d",&t)==1)gGame.dungeonLevel[4]=t;
-        for(int m=0;m<6;m++) fscanf(f,"%d",&gGame.materials[m]);
-        for(int m=0;m<4;m++){int lv,xp;float hp; if(fscanf(f,"%d %d %f",&lv,&xp,&hp)==3){gGame.heroes[m].level=lv;gGame.heroes[m].xp=xp;gGame.heroes[m].hp=hp;}}
-        char line[32]; for(int s=0;s<30;s++) if(fscanf(f,"%31s",line)==1) for(int p=0;p<7&&line[p];p++) gGame.owned[s][p]=line[p]=='1';
-    } fclose(f);
+    if(autotest) return;
+    std::string text;
+    if(readWholeFile("voxeldungeon_save.txt",text)){
+        if(deserializeGameV2(text,gGame))return;
+        if(loadLegacySave(text))return;
+    }
+    // Main corrotto/assente: recupera dal backup prima di arrendersi.
+    if(readWholeFile("voxeldungeon_save.bak",text)&&deserializeGameV2(text,gGame))
+        gameMessage("Salvataggio recuperato dal backup");
+}
+static bool saveSelfTest(){
+    GameState probe=gGame; probe.gold=424242; probe.dungeonLevel[4]=17; probe.orders[2]=5;
+    probe.owned[23][6]=true; probe.volume=0.42f;
+    std::string body=serializeGame(probe);
+    char hdr[96]; snprintf(hdr,sizeof(hdr),"VOXELDUNGEON_SAVE_V2\nchecksum %u\n",saveChecksum(body));
+    GameState back{}; bool ok=deserializeGameV2(std::string(hdr)+body,back);
+    ok=ok&&back.gold==424242&&back.dungeonLevel[4]==17&&back.orders[2]==5&&back.owned[23][6];
+    std::string corrupt=std::string(hdr)+body; corrupt[corrupt.size()-3]='9';
+    GameState untouched{}; untouched.gold=777;
+    ok=ok&&!deserializeGameV2(corrupt,untouched)&&untouched.gold==777;
+    printf("SAVE_SELFTEST ok=%d checksum=%u bytes=%d\n",ok?1:0,saveChecksum(body),(int)body.size());
+    fflush(stdout); return ok;
+}
+// --- Audio placeholder procedurale: niente asset esterni, synth raylib ---
+enum SfxKind{ SFX_SWING=0,SFX_HIT,SFX_LOOT,SFX_UI,SFX_BOSS,SFX_POTION,SFX_HURT,SFX_LEVELUP,SFX_COUNT };
+struct AudioEngine{ bool ready=false; Sound sfx[SFX_COUNT]{}; Sound ambient{}; float lastPlay[SFX_COUNT]={}; };
+static AudioEngine gAudio;
+static Wave synthWave(float seconds,float f0,float f1,float noiseAmt,float decay,int waveKind){
+    const int rate=22050; int frames=(int)(seconds*rate);
+    short* data=(short*)malloc(sizeof(short)*frames);
+    uint32_t rng=0x1234567u; float phase=0;
+    for(int i=0;i<frames;i++){ float t=(float)i/frames;
+        float freq=f0+(f1-f0)*t; phase+=6.2831853f*freq/rate;
+        rng=rng*1664525u+1013904223u; float noise=((rng>>9)%2000)/1000.0f-1.0f;
+        float tone=waveKind==1?(sinf(phase)>0?0.55f:-0.55f):sinf(phase);
+        if(waveKind==2)tone=sinf(phase)*0.7f+sinf(phase*2.0f)*0.3f;
+        float env=expf(-decay*t)*(1.0f-t*0.25f);
+        float v=(tone*(1.0f-noiseAmt)+noise*noiseAmt)*env;
+        data[i]=(short)(std::clamp(v,-1.0f,1.0f)*26000.0f); }
+    Wave w{}; w.frameCount=frames; w.sampleRate=rate; w.sampleSize=16; w.channels=1; w.data=data; return w;
+}
+static Wave synthAmbientWave(){
+    const int rate=22050,seconds=8,frames=rate*seconds;
+    short* data=(short*)malloc(sizeof(short)*frames);
+    const float notes[4]={110.0f,164.81f,220.0f,261.63f}; // La minore, pad fantasy
+    for(int i=0;i<frames;i++){ float t=(float)i/rate; float v=0;
+        for(int n=0;n<4;n++){ float swell=0.55f+0.45f*sinf(6.2831853f*(t/seconds)+n*1.7f);
+            v+=sinf(6.2831853f*notes[n]*t)*0.16f*swell; }
+        v+=sinf(6.2831853f*440.0f*t)*0.035f*(0.5f+0.5f*sinf(6.2831853f*t/seconds*2.0f));
+        float fade=std::min(1.0f,std::min(t,seconds-t)/0.8f);
+        data[i]=(short)(std::clamp(v*fade,-1.0f,1.0f)*22000.0f); }
+    Wave w{}; w.frameCount=frames; w.sampleRate=rate; w.sampleSize=16; w.channels=1; w.data=data; return w;
+}
+static uint32_t waveChecksum(const Wave& w){
+    uint32_t h=2166136261u; const unsigned char* b=(const unsigned char*)w.data;
+    size_t bytes=(size_t)w.frameCount*2;
+    for(size_t i=0;i<bytes;i+=97){h^=b[i];h*=16777619u;} return h;
+}
+static void initAudioGame(bool autotest){
+    Wave waves[SFX_COUNT]={
+        synthWave(0.16f,720,240,0.55f,4.0f,0),   // swing: whoosh
+        synthWave(0.14f,190,70,0.35f,7.0f,1),    // hit: thud
+        synthWave(0.34f,880,1560,0.02f,3.0f,2),  // loot: arpeggio-ish
+        synthWave(0.09f,660,880,0.0f,5.0f,0),    // ui click
+        synthWave(0.85f,82,49,0.12f,1.8f,2),     // boss boom ancestrale
+        synthWave(0.42f,520,1040,0.05f,2.5f,0),  // pozione
+        synthWave(0.22f,300,130,0.25f,5.0f,1),   // danno subito
+        synthWave(0.65f,523,1046,0.0f,2.2f,2),   // level up
+    };
+    Wave ambient=synthAmbientWave();
+    uint32_t sum=waveChecksum(ambient);
+    for(int i=0;i<SFX_COUNT;i++)sum^=waveChecksum(waves[i])<<(i%13);
+    printf("AUDIO_SYNTH sfx=%d ambient_frames=%d checksum=%u autotest=%d\n",
+           (int)SFX_COUNT,ambient.frameCount,sum,autotest?1:0); fflush(stdout);
+    if(autotest){ for(auto&w:waves)UnloadWave(w); UnloadWave(ambient); return; }
+    InitAudioDevice();
+    if(!IsAudioDeviceReady()){ for(auto&w:waves)UnloadWave(w); UnloadWave(ambient); return; }
+    for(int i=0;i<SFX_COUNT;i++){ gAudio.sfx[i]=LoadSoundFromWave(waves[i]); UnloadWave(waves[i]); }
+    gAudio.ambient=LoadSoundFromWave(ambient); UnloadWave(ambient);
+    gAudio.ready=true;
+    SetSoundVolume(gAudio.ambient,gGame.muted?0.0f:gGame.musicVolume);
+    PlaySound(gAudio.ambient);
+}
+static void playSfx(int kind,float pitch=1.0f){
+    if(!gAudio.ready||gGame.muted||kind<0||kind>=SFX_COUNT)return;
+    float now=(float)GetTime();
+    if(now-gAudio.lastPlay[kind]<0.045f)return; // niente mitraglia sullo stesso suono
+    gAudio.lastPlay[kind]=now;
+    SetSoundVolume(gAudio.sfx[kind],gGame.volume);
+    SetSoundPitch(gAudio.sfx[kind],pitch*(0.96f+gameRandf()*0.08f));
+    PlaySound(gAudio.sfx[kind]);
+}
+static void updateAudioGame(bool inDungeon,bool bossActive){
+    if(!gAudio.ready)return;
+    SetSoundVolume(gAudio.ambient,gGame.muted?0.0f:gGame.musicVolume*(bossActive?1.25f:1.0f));
+    SetSoundPitch(gAudio.ambient,bossActive?0.82f:(inDungeon?0.94f:1.0f));
+    if(!IsSoundPlaying(gAudio.ambient)&&!gGame.muted)PlaySound(gAudio.ambient);
+}
+static void shutdownAudioGame(){
+    if(!gAudio.ready)return;
+    for(int i=0;i<SFX_COUNT;i++)UnloadSound(gAudio.sfx[i]);
+    UnloadSound(gAudio.ambient); CloseAudioDevice(); gAudio.ready=false;
 }
 static int minHeroLevel(){ int m=999; for(auto&h:gGame.heroes)m=std::min(m,h.level); return m; }
 static void resolveOrders(bool insideDungeon){
@@ -8627,7 +8817,7 @@ static void awardGearPiece(int set,int piece,bool runLoot){
 }
 static void gainXp(int hero,int amount){
     HeroState& h=gGame.heroes[hero]; h.xp+=amount;
-    while(h.xp>=h.level*100){ h.xp-=h.level*100; h.level++; h.hp=HERO_DEFS[hero].hp+(h.level-1)*12; gameMessage("%s livello %d!",HERO_DEFS[hero].name,h.level); }
+    while(h.xp>=h.level*100){ h.xp-=h.level*100; h.level++; h.hp=HERO_DEFS[hero].hp+(h.level-1)*12; gameMessage("%s livello %d!",HERO_DEFS[hero].name,h.level); playSfx(SFX_LEVELUP); }
 }
 static void finishDungeonRun(bool completed,bool died,bool autotest){
     if(died){
@@ -8652,11 +8842,13 @@ static void finishDungeonRun(bool completed,bool died,bool autotest){
 static bool gameButton(int b){ return IsGamepadAvailable(0)&&IsGamepadButtonPressed(0,b); }
 static void damagePlayer(float dmg){
     if(gGame.invuln>0||gGame.rollTimer>0) return;
+    playSfx(SFX_HURT);
     float mitigated=std::max(1.0f,dmg-heroDef(gGame.active)*0.22f);
     gGame.heroes[gGame.active].hp-=mitigated; gGame.invuln=0.45f; gShake=std::max(gShake,0.55f);
     if(gGame.heroes[gGame.active].hp<=0){ gGame.heroes[gGame.active].hp=0; gGame.playerDead=true; }
 }
 static void playerAttack(Vector3 playerPos,float yaw,bool ability){
+    playSfx(SFX_SWING,ability?0.82f:1.0f);
     gGame.attackTimer=0.32f;
     { Vector3 f={sinf(yaw),0,-cosf(yaw)}; Vector3 c={playerPos.x+f.x*0.14f,playerPos.y+0.09f,playerPos.z+f.z*0.14f};
       burstParticles(c,ability?Color{150,220,255,255}:Color{255,240,200,255},ability?34:12,0.45f,0.010f,0.4f,PART_TRAIL);
@@ -8672,9 +8864,9 @@ static void playerAttack(Vector3 playerPos,float yaw,bool ability){
         if(dist<range&&(ability||(to.x*fwd.x+to.z*fwd.z)>-0.02f)){ e.hp-=dmg;
             burstParticles(e.pos,Color{238,232,214,255},ability?26:14,0.55f,0.012f,0.55f);
             burstParticles(e.pos,Color{255,196,64,255},ability?12:6,0.4f,0.010f,0.45f,PART_SPARK);
-            spawnDamageNumber(e.pos,dmg,dmg>heroAtk(gGame.active)*1.4f); gGame.combo++; gGame.comboTimer=2.6f;
+            spawnDamageNumber(e.pos,dmg,dmg>heroAtk(gGame.active)*1.4f); playSfx(SFX_HIT); gGame.combo++; gGame.comboTimer=2.6f;
             gHitStop=std::max(gHitStop,ability?0.055f:0.03f); gShake=std::max(gShake,ability?0.5f:0.25f);
-            if(e.hp<=0){e.alive=false;gGame.kills++;
+            if(e.hp<=0){e.alive=false;gGame.kills++; playSfx(SFX_LOOT,0.9f);
             burstParticles(e.pos,Color{220,214,196,255},42,0.8f,0.014f,0.9f);
             ringParticles(e.pos,Color{255,214,110,255},18,0.05f,0.011f);
             burstParticles(e.pos,Color{255,214,80,255},16,0.35f,0.011f,1.1f,PART_LOOT);gGame.runGold+=e.elite?90:18;gGame.runMaterials[gameRand()%6]+=e.elite?3:1;
@@ -8685,7 +8877,7 @@ static void playerAttack(Vector3 playerPos,float yaw,bool ability){
             burstParticles(bp,Color{196,150,255,255},30,0.7f,0.014f,0.7f);
             spawnDamageNumber(bp,bdmg,gGame.active==gGame.boss.weakness);
             gHitStop=std::max(gHitStop,0.06f); gShake=std::max(gShake,0.7f);
-            if(gGame.boss.hp<=0){ gGame.boss.alive=false; gGame.objectiveDone=true;
+            if(gGame.boss.hp<=0){ gGame.boss.alive=false; gGame.objectiveDone=true; playSfx(SFX_BOSS,0.7f); playSfx(SFX_LEVELUP);
             burstParticles(bp,Color{255,230,160,255},160,1.2f,0.016f,1.6f);
             ringParticles(gGame.boss.pos,Color{255,214,110,255},48,0.12f,0.014f);
             burstParticles(bp,Color{255,214,80,255},70,0.6f,0.013f,1.8f,PART_LOOT);
@@ -8739,6 +8931,7 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
         if(IsKeyPressed(KEY_DOWN)||gameButton(GAMEPAD_BUTTON_LEFT_FACE_DOWN))gGame.menuSel=(gGame.menuSel+1)%(maxSel+1);
         if(IsKeyPressed(KEY_UP)||gameButton(GAMEPAD_BUTTON_LEFT_FACE_UP))gGame.menuSel=(gGame.menuSel+maxSel)%(maxSel+1);
         bool confirm=IsKeyPressed(KEY_ENTER)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_DOWN);
+        if(confirm)playSfx(SFX_UI);
         if(confirm&&gGame.menu==1){ if(ownedPieces(gGame.menuSel)>0){gGame.equippedSet=gGame.menuSel;gameMessage("Equipaggiato %s (%d/7)",GEAR_SETS[gGame.menuSel].name,ownedPieces(gGame.menuSel));} }
         if(confirm&&gGame.menu==2){
             int s=gGame.menuSel;
@@ -8768,7 +8961,7 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
     if(IsKeyPressed(KEY_J)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_LEFT)) playerAttack(playerPos,yaw,false);
     if((IsKeyPressed(KEY_L)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_UP)||gameButton(GAMEPAD_BUTTON_RIGHT_TRIGGER_2))&&gGame.abilityCd<=0) playerAttack(playerPos,yaw,true);
     if(IsKeyPressed(KEY_K)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT)||gameButton(GAMEPAD_BUTTON_LEFT_TRIGGER_2)) gGame.rollTimer=0.32f;
-    if((IsKeyPressed(KEY_H)||gameButton(GAMEPAD_BUTTON_LEFT_FACE_RIGHT))&&gGame.potions>0){gGame.potions--;gGame.heroes[gGame.active].hp=std::min(HERO_DEFS[gGame.active].hp+(gGame.heroes[gGame.active].level-1)*12,gGame.heroes[gGame.active].hp+45);gameMessage("Pozione usata"); burstParticles(playerPos,Color{120,255,150,255},36,0.3f,0.011f,1.0f,PART_HEAL);}
+    if((IsKeyPressed(KEY_H)||gameButton(GAMEPAD_BUTTON_LEFT_FACE_RIGHT))&&gGame.potions>0){gGame.potions--;gGame.heroes[gGame.active].hp=std::min(HERO_DEFS[gGame.active].hp+(gGame.heroes[gGame.active].level-1)*12,gGame.heroes[gGame.active].hp+45);gameMessage("Pozione usata"); playSfx(SFX_POTION); burstParticles(playerPos,Color{120,255,150,255},36,0.3f,0.011f,1.0f,PART_HEAL);}
     if(!inDungeon) return;
     for(auto&e:gGame.enemies){ if(!e.alive)continue; e.cooldown-=dt; e.shotCd-=dt; e.pathTimer-=dt;
         float dx=playerPos.x-e.pos.x,dz=playerPos.z-e.pos.z,dist=hypotf(dx,dz);
@@ -8847,7 +9040,7 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
             float sp=(0.052f+b.phase*0.016f)*b.speedMul;
             moveActorWalkable(b.pos,dx/dist*sp*dt,dz/dist*sp*dt); }
         if(b.cooldown<=0&&dist<0.85f&&b.chargeTimer<=0){b.cooldown=b.phase==2?1.9f:(b.phase==1?2.5f:3.1f);b.telegraph=0.85f;
-            gameMessage("%s: %s! Debolezza %s",b.name,BOSS_PATTERN_NAMES[b.pattern],HERO_DEFS[b.weakness].name);} }
+            gameMessage("%s: %s! Debolezza %s",b.name,BOSS_PATTERN_NAMES[b.pattern],HERO_DEFS[b.weakness].name); playSfx(SFX_BOSS);} }
     if(gGame.boss.active&&gGame.boss.alive){ BossState&bb=gGame.boss;
         int ph=bb.hp<bb.maxHp*0.33f?2:(bb.hp<bb.maxHp*0.66f?1:0); bb.phase=ph;
         if(bb.lastPhase>=0&&ph>bb.lastPhase){ gameMessage("%s entra in fase %d!",bb.name,ph+1);
@@ -9947,6 +10140,7 @@ int main(int argc, char** argv) {
     // MSAA 4x: senza, i bordi dei voxel da pochi pixel scintillano in movimento
     SetConfigFlags(FLAG_MSAA_4X_HINT);
     InitWindow(1280, 720, "Voxel - Sagoma Organica + Third Person");
+    initAudioGame(autotest); saveSelfTest();
     // Clip planes stretti sulla scena reale: i default raylib (0.01..1000)
     // sprecano la precisione del depth buffer e creano z-fighting.
     rlSetClipPlanes(0.1, 80.0);
@@ -10602,6 +10796,7 @@ int main(int argc, char** argv) {
             }
             if(autotest&&autotestView&&strncmp(autotestView,"demo",4)==0&&inDungeon&&(autotestFrame==30||autotestFrame==36)) playerAttack(player.position,player.yaw,autotestFrame==36);
             updateGame(dt,player.position,player.yaw,inDungeon,nearVillage,autotest);
+            updateAudioGame(inDungeon,gGame.boss.active&&gGame.boss.alive);
             if(gGame.menu!=0){leftX=0;leftY=0;rightX=0;}
             if(gGame.playerDead){ gGame.playerDead=false; finishDungeonRun(false,true,autotest); dungeonLootCount=0; inDungeon=false; player.position=surfaceReturnPos; player.velocity={0,0}; smoothedTarget=player.position; playerVisualY=player.position.y; }
         }
@@ -11490,6 +11685,7 @@ int main(int argc, char** argv) {
     // Niente UnloadMaterial: material.shader e' fogShader, scaricarli
     // entrambi era un double free alla chiusura.
     if (fogShader.id != 0) UnloadShader(fogShader);
+    shutdownAudioGame();
     CloseWindow();
     return 0;
 }
