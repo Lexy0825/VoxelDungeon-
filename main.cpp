@@ -10286,7 +10286,14 @@ static void drawGameUI(bool inDungeon,bool nearVillage){
         for(int i=1;i<3;i++)DrawRectangle(560+i*266,128,3,22,WHITE); }
     if(gGame.messageTimer>0){int tw=MeasureText(gGame.message,26);uiPanel(960-tw/2-18,850,tw+36,48);DrawText(gGame.message,960-tw/2,861,26,Color{255,238,200,255});}
     if(gGame.combo>=3){ const char* ct=TextFormat("COMBO x%d",gGame.combo);
-        DrawText(ct,1860-MeasureText(ct,34),120,34,gGame.combo>=15?Color{255,196,64,255}:WHITE); }
+        int cw=MeasureText(ct,34); DrawText(ct,1860-cw,176,34,gGame.combo>=15?Color{255,196,64,255}:WHITE);
+        DrawRectangle(1860-cw,214,cw,7,Color{42,36,62,220});
+        DrawRectangle(1860-cw,214,(int)(cw*std::clamp(gGame.comboTimer/2.6f,0.0f,1.0f)),7,Color{255,196,64,255}); }
+    if(hs.hp/maxHp<0.35f&&gGame.potions>0&&!gGame.playerDead){
+        const char* pp=TextFormat("HP bassi: H / D-pad destra = pozione (%d)",gGame.potions);
+        int pw=MeasureText(pp,24); uiPanel(960-pw/2-16,792,pw+32,44);
+        DrawText(pp,960-pw/2,802,24,Color{150,255,170,255}); }
+    if(gGame.rollCd<=0&&inDungeon)DrawText("Roll pronto (B/LT)",760,962,20,Color{150,255,190,255});
     if(gGame.hurtFlash>0){ unsigned char ha=(unsigned char)(150.0f*gGame.hurtFlash/0.35f);
         DrawRectangle(0,0,1920,18,Color{220,40,50,ha}); DrawRectangle(0,1062,1920,18,Color{220,40,50,ha});
         DrawRectangle(0,0,18,1080,Color{220,40,50,ha}); DrawRectangle(1902,0,18,1080,Color{220,40,50,ha}); }
