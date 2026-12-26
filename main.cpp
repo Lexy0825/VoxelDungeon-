@@ -6181,6 +6181,7 @@ static Vector2 gDunSpawn{20, 56}, gDunExit{14, 50}, gDunVault{92, 58};
 static Vector2 gDunAltar{61, 63}, gDunPool{61, 21}, gDunBridgeSpot{39, 58};
 static long gDunVertices = 0;
 static int gDunKind = 0;
+static int gDunGenCounter = 0; // Night34: invalida cache minimappa
 static inline size_t dunIdx(int x,int y,int z){ return ((size_t)x*DUN_Y+y)*DUN_Z+z; }
 static inline size_t dunMapIdx(int x,int z){ return (size_t)x*DUN_Z+z; }
 static bool dunIn(int x,int y,int z){ return x>=0&&x<DUN_X&&y>=0&&y<DUN_Y&&z>=0&&z<DUN_Z; }
@@ -6311,7 +6312,7 @@ static void dunChains(int x,int z,int len,bool cage){
     }
 }
 static void generateDungeon(uint32_t seed, int kind=0){
-    gDunKind = kind;
+    gDunKind = kind; gDunGenCounter++;
     gDunGrid.assign((size_t)DUN_X*DUN_Y*DUN_Z,AIR);
     gDunCarved.assign((size_t)DUN_X*DUN_Z,0);
     gDunBlocked.assign((size_t)DUN_X*DUN_Z,0);
@@ -7228,11 +7229,28 @@ static void drawDungeonMinimap(Vector3 playerPos){
     const int mw=(int)(DUN_X*scale), mh=(int)(DUN_Z*scale);
     DrawRectangle(ox-8,oy-8,mw+16,mh+64,Color{18,14,28,205});
     DrawText(dungeonKindName(gDunKind),ox,oy+1,18,Color{255,220,170,255});
-    for(int z=0;z<DUN_Z;z++)for(int x=0;x<DUN_X;x++){
-        if(!gDunCarved[dunMapIdx(x,z)])continue;
-        Color col=gDunBlocked[dunMapIdx(x,z)]?Color{92,74,84,255}:(gDunKind==1?Color{92,150,82,255}:(gDunKind==2?Color{150,142,132,255}:(gDunKind==3?Color{148,142,168,255}:(gDunKind==4?Color{216,178,96,255}:Color{150,132,112,255}))));
-        DrawRectangle(ox+(int)(x*scale),oy+22+(int)(z*scale),(int)ceilf(scale),(int)ceilf(scale),col);
+    // Night 34: base minimappa in texture cache. Prima ~46k DrawRectangle
+    // a frame (camere grandi = piu' celle scavate); ora 1 draw call,
+    // rigenerata solo a nuovo dungeon o apertura porta del tesoro.
+    static Texture2D mapTex = {0};
+    static int mapGen = -1, mapKind = -1; static bool mapDoor = false;
+    if(mapGen!=gDunGenCounter||mapKind!=gDunKind||mapDoor!=gDunDoorOpen){
+        if(mapTex.id) UnloadTexture(mapTex);
+        Image img = GenImageColor(DUN_X, DUN_Z, Color{0,0,0,0});
+        for(int z=0;z<DUN_Z;z++)for(int x=0;x<DUN_X;x++){
+            if(!gDunCarved[dunMapIdx(x,z)])continue;
+            Color col=gDunBlocked[dunMapIdx(x,z)]?Color{92,74,84,255}:(gDunKind==1?Color{92,150,82,255}:(gDunKind==2?Color{150,142,132,255}:(gDunKind==3?Color{148,142,168,255}:(gDunKind==4?Color{216,178,96,255}:Color{150,132,112,255}))));
+            ImageDrawPixel(&img,x,z,col);
+        }
+        mapTex = LoadTextureFromImage(img);
+        SetTextureFilter(mapTex, TEXTURE_FILTER_POINT);
+        UnloadImage(img);
+        mapGen=gDunGenCounter; mapKind=gDunKind; mapDoor=gDunDoorOpen;
+        printf("MINIMAP_CACHE rebuilt gen=%d kind=%d\n",mapGen,mapKind); fflush(stdout);
     }
+    DrawTexturePro(mapTex, Rectangle{0,0,(float)DUN_X,(float)DUN_Z},
+                   Rectangle{(float)ox,(float)(oy+22),(float)mw,(float)mh},
+                   Vector2{0,0}, 0.0f, WHITE);
     for(auto&r:gDunRooms) if(r.role==3||r.role==2)
         DrawCircleLines(ox+(int)((r.x+r.w/2)*scale),oy+22+(int)((r.z+r.d/2)*scale),7,
             r.role==3?GOLD:Color{190,120,255,255});
