@@ -7145,7 +7145,6 @@ static std::vector<Mesh> buildDungeonMeshes(){
         }
     };
     const int TILE=32;
-    const int dims[3]={DUN_X,DUN_Y,DUN_Z};
     for(int tileZ=0;tileZ<DUN_Z;tileZ+=TILE)for(int tileX=0;tileX<DUN_X;tileX+=TILE){
         const int tileLo[3]={tileX,0,tileZ};
         const int tileHi[3]={std::min(DUN_X,tileX+TILE),DUN_Y,std::min(DUN_Z,tileZ+TILE)};
@@ -7157,7 +7156,7 @@ static std::vector<Mesh> buildDungeonMeshes(){
             const int UW=u1-u0, VH=v1-v0;
             std::vector<int> mask((size_t)UW*VH,0);
             std::vector<uint8_t> used((size_t)UW*VH,0);
-            for(int s=0;s<dims[axis];s++){
+            for(int s=tileLo[axis];s<tileHi[axis];s++){ // solo slice del tile: niente duplicati
                 std::fill(mask.begin(),mask.end(),0);
                 for(int vv=0;vv<VH;vv++)for(int uu=0;uu<UW;uu++){
                     int cell[3]; cell[axis]=s; cell[u]=u0+uu; cell[v]=v0+vv;
