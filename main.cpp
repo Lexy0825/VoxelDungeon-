@@ -7020,7 +7020,7 @@ static void drawDungeonMinimap(Vector3 playerPos){
     const float scale=150.0f/(float)DUN_X;
     const int ox=1920-174,oy=34;
     const int mw=(int)(DUN_X*scale), mh=(int)(DUN_Z*scale);
-    DrawRectangle(ox-8,oy-8,mw+16,mh+42,Color{18,14,28,205});
+    DrawRectangle(ox-8,oy-8,mw+16,mh+64,Color{18,14,28,205});
     DrawText(dungeonKindName(gDunKind),ox,oy+1,18,Color{255,220,170,255});
     for(int z=0;z<DUN_Z;z++)for(int x=0;x<DUN_X;x++){
         if(!gDunCarved[dunMapIdx(x,z)])continue;
@@ -7038,6 +7038,11 @@ static void drawDungeonMinimap(Vector3 playerPos){
     int px=(int)(playerPos.x/CUBE_SIZE),pz=(int)(playerPos.z/CUBE_SIZE);
     DrawCircle(ox+(int)(px*scale),oy+22+(int)(pz*scale),6,Color{255,92,64,255});
     DrawCircleLines(ox+(int)(px*scale),oy+22+(int)(pz*scale),8,WHITE);
+    // Night 24: legenda minimappa compatta (uscita/loot/altare/tu)
+    int ly=oy+26+mh;
+    DrawCircle(ox+6,ly+7,5,Color{190,120,255,255}); DrawText("uscita",ox+15,ly,15,Color{230,215,255,255});
+    DrawCircle(ox+72,ly+7,5,GOLD); DrawText("loot",ox+81,ly,15,Color{255,235,180,255});
+    DrawCircle(ox+118,ly+7,5,Color{255,92,64,255}); DrawText("tu",ox+127,ly,15,WHITE);
 }
 
 // ----------------------------------------------------------------------------
@@ -10303,9 +10308,9 @@ static void drawGameUI(bool inDungeon,bool nearVillage){
         for(int i=1;i<3;i++)DrawRectangle(560+i*266,128,3,22,WHITE); }
     if(gGame.messageTimer>0){int tw=MeasureText(gGame.message,26);uiPanel(960-tw/2-18,850,tw+36,48);DrawText(gGame.message,960-tw/2,861,26,Color{255,238,200,255});}
     if(gGame.combo>=3){ const char* ct=TextFormat("COMBO x%d",gGame.combo);
-        int cw=MeasureText(ct,34); DrawText(ct,1860-cw,176,34,gGame.combo>=15?Color{255,196,64,255}:WHITE);
-        DrawRectangle(1860-cw,214,cw,7,Color{42,36,62,220});
-        DrawRectangle(1860-cw,214,(int)(cw*std::clamp(gGame.comboTimer/2.6f,0.0f,1.0f)),7,Color{255,196,64,255}); }
+        int cw=MeasureText(ct,34); DrawText(ct,1860-cw,208,34,gGame.combo>=15?Color{255,196,64,255}:WHITE);
+        DrawRectangle(1860-cw,246,cw,7,Color{42,36,62,220});
+        DrawRectangle(1860-cw,246,(int)(cw*std::clamp(gGame.comboTimer/2.6f,0.0f,1.0f)),7,Color{255,196,64,255}); }
     if(hs.hp/maxHp<0.35f&&gGame.potions>0&&!gGame.playerDead){
         const char* pp=TextFormat("HP bassi: H / D-pad destra = pozione (%d)",gGame.potions);
         int pw=MeasureText(pp,24); uiPanel(960-pw/2-16,792,pw+32,44);
