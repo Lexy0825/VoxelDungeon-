@@ -6736,10 +6736,11 @@ static void generateDungeon(uint32_t seed, int kind=0){
 
     // Night 30: arredi lungo le pareti delle camere grandi (casse/armi/bare)
     // + catene/gabbie appese sui corridoi larghi. Mai al centro o alle bocche.
+    int propsPlaced=0;
     for(int i=0;i<nR;i++){ auto&r=gDunRooms[i];
         int want=(r.w*r.d>1800)?4:3;
-        for(int k=0;k<want;k++){
-            float h1=hash3D(i*3+k,17,kind,seed), h2=hash3D(i*5+k,23,kind,seed);
+        for(int k=0;k<want;k++) for(int attempt=0;attempt<10;attempt++){
+            float h1=hash3D(i*3+k+attempt*7,17,kind,seed), h2=hash3D(i*5+k+attempt*11,23,kind,seed);
             int side=(int)(h1*4.0f)%4;
             int px=r.x+3+(int)(h2*(float)std::max(1,r.w-14));
             int pz=r.z+3+(int)(h1*(float)std::max(1,r.d-14));
@@ -6754,6 +6755,7 @@ static void generateDungeon(uint32_t seed, int kind=0){
             if(type==0) dunCrateStack(px,pz);
             else if(type==1) dunWeaponRack(px,pz,alongZ);
             else dunCoffin(px,pz,alongZ,hash3D(i,k,31,seed)<0.4f);
+            propsPlaced++; break;
         }
         // catene agli angoli alti della camera
         if(r.w>=30&&r.d>=26){ dunChains(r.x+5,r.z+5,5+(i%4),i%3==0);
@@ -7016,6 +7018,7 @@ static void generateDungeon(uint32_t seed, int kind=0){
         if(gDunCarved[ii]&&!gDunBlocked[ii]&&!visOpen[ii]) unreachOpen++;
     }
     for(auto&r:gDunRooms) if(r.degree==1) deadEnds++;
+    printf("DUNGEON_PROPS placed=%d rooms=%d\n",propsPlaced,nR);
     printf("DUNGEON kind=%d name=%s seed=%u grid=%dx%d rooms=%d edges=%d loops=%d deadends=%d corridorCells=%ld loot=%d lights=%d events=%d reachable=%d reachableOpen=%d altar=%d pool=%d treasureClosed=%d treasureOpen=%d corridorStub=%d unreachableOpen=%d\n",
            kind,dungeonKindName(kind),seed,DUN_X,DUN_Z,nR,(int)gDunEdges.size(),loopsAdded,deadEnds,corridorCells,
            (int)gDunLoot.size(),(int)gDunLights.size(),[&]{int c=0;for(auto&r:gDunRooms)if(r.event)c++;return c;}(),reachClosed,reachOpen,
