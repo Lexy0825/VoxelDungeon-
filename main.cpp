@@ -9118,7 +9118,9 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
             }
         }
         for(const auto&o:gGame.enemies){ if(!o.alive||&o==&e)continue;
-            float ox=e.pos.x-o.pos.x,oz=e.pos.z-o.pos.z,od=hypotf(ox,oz);
+            float ox=e.pos.x-o.pos.x,oz=e.pos.z-o.pos.z;
+            if(ox*ox+oz*oz>0.09f)continue; // early-out: separazione solo vicini veri
+            float od=hypotf(ox,oz);
             float range=enemyRadius(e)+enemyRadius(o)+0.055f;
             if(od<range){ if(od<0.0001f){ox=sinf(e.phase);oz=-cosf(e.phase);od=1;}
                 float w=(range-od)/range; vx+=(ox/od)*w*1.8f+(-oz/od)*w*0.45f; vz+=(oz/od)*w*1.8f+(ox/od)*w*0.45f; } }
@@ -9131,7 +9133,7 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
             moveActorWalkable(e.pos,vx*step,vz*step); } }
     for(auto&pr:gGame.projectiles){ if(!pr.alive)continue; pr.life-=dt;
         pr.pos.x+=pr.vel.x*dt; pr.pos.z+=pr.vel.z*dt;
-        spawnParticle(PART_TRAIL,pr.pos,{0,0.02f,0},pr.color,0.010f,0.32f);
+        if(gameRandf()<gAutoQuality)spawnParticle(PART_TRAIL,pr.pos,{0,0.02f,0},pr.color,0.010f,0.32f);
         if(pr.life<=0||!dungeonWalkableWorld(pr.pos.x,pr.pos.z))pr.alive=false;
         else if(hypotf(pr.pos.x-playerPos.x,pr.pos.z-playerPos.z)<PLAYER_RADIUS+0.018f){damagePlayer(pr.dmg);pr.alive=false;} }
     if(gGame.projectiles.size()>220)gGame.projectiles.erase(gGame.projectiles.begin(),
