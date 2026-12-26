@@ -8706,9 +8706,13 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
             if(n>=7) spawnParticle(PART_LOOT,{playerPos.x+cosf(a+3.14f)*0.075f,playerPos.y+0.05f,playerPos.z+sinf(a+3.14f)*0.075f},
                           {0,0.10f,0},Color{255,214,110,255},0.009f,0.9f); } }
     if(!inDungeon&&nearVillage&&gGame.auraTimer<=0.001f){
-        for(int i=0;i<3;i++) spawnParticle(PART_FIREFLY,
-            {playerPos.x+gameRandf()*1.6f-0.8f,playerPos.y+0.10f+gameRandf()*0.25f,playerPos.z+gameRandf()*1.6f-0.8f},
-            {0,0.03f,0},Color{255,224,150,255},0.009f,2.8f); }
+        for(int i=0;i<5;i++) spawnParticle(i%3==0?PART_LEAF:PART_FIREFLY,
+            {playerPos.x+gameRandf()*2.6f-1.3f,playerPos.y+0.08f+gameRandf()*0.38f,playerPos.z+gameRandf()*2.6f-1.3f},
+            {gameRandf()*0.05f-0.025f,0.025f,gameRandf()*0.05f-0.025f},
+            i%3==0?Color{150,230,130,255}:Color{255,224,150,255},0.009f,3.2f);
+        spawnParticle(PART_SPARK,
+            {playerPos.x+gameRandf()*2.0f-1.0f,playerPos.y+0.16f+gameRandf()*0.3f,playerPos.z+gameRandf()*2.0f-1.0f},
+            {0,0.05f,0},Color{255,240,190,255},0.007f,1.8f); }
     // Beacon obiettivo: colonna particelle su boss / uscita dungeon
     if(inDungeon&&gGame.auraTimer<=0.001f){
         Vector3 bp=gGame.boss.active&&gGame.boss.alive?gGame.boss.pos:playerPos;
@@ -9368,10 +9372,14 @@ static void drawVillageLife(float time){
     // gronda/dormer/camino a corsi, portico, giardino/recinto/props.
     auto shade=[](Color c,float f){ return Color{(unsigned char)std::clamp((int)(c.r*f),0,255),
         (unsigned char)std::clamp((int)(c.g*f),0,255),(unsigned char)std::clamp((int)(c.b*f),0,255),c.a}; };
-    auto house=[&](float ox,float oz,int st,Color roof,Color wall){
-        Vector3 base={gx+ox*u,gy,gz+oz*u};
+    auto groundAt=[&](float ox,float oz){ float y=gy;
+        groundHeightAtWorld(gx+ox*u,gz+oz*u,y); return y; };
+    // Layout organico: scala e orientamento diversi per casa, porte rivolte
+    // verso sentieri/piazze irregolari invece di una griglia schematica.
+    auto house=[&](float ox,float oz,int st,Color roof,Color wall,float sc=1.0f,float facing=1.0f,float mirror=1.0f){
+        Vector3 base={gx+ox*u,groundAt(ox,oz),gz+oz*u};
         auto B=[&](float x,float y,float z,float sx,float sy,float sz,Color c){
-            voxBox(base,x*u,y*u,z*u,sx*u,sy*u,sz*u,c); };
+            voxBox(base,mirror*x*sc*u,y*sc*u,facing*z*sc*u,sx*sc*u,sy*sc*u,sz*sc*u,c); };
         unsigned seed=(unsigned)(fabsf(ox)*131+fabsf(oz)*57+st*7);
         auto rnd=[&](int i){ return ((seed*2654435761u+(unsigned)i*40503u)>>13)%100/100.0f; };
         const Color wood{122,84,50,255},woodDark{92,60,36,255},woodLight{164,118,74,255};
@@ -9614,95 +9622,223 @@ static void drawVillageLife(float time){
         }
         return base;
     };
-    // Casa principale in costruzione + case completate con la crescita (stadio/livello)
-    Vector3 mainBase=house(18,10,std::min(stage,10),Color{150,62,52,255},Color{226,205,175,255});
-    if(stage>=6) house(-20,14,std::min(10,stage-2),Color{70,110,160,255},Color{232,220,198,255});
-    if(stage>=10)house(20,-18,std::min(10,stage-4),Color{80,140,84,255},Color{238,226,205,255});
-    if(stage>=14)house(-22,-16,10,Color{150,92,170,255},Color{230,214,200,255});
-    if(stage>=18)house(2,34,10,Color{210,150,60,255},Color{240,230,210,255});
-    if(lvl>=3)house(-2,-36,10,Color{90,170,190,255},Color{236,228,212,255});
-    // Piazza, sentieri, pozzo, bancarelle mercato, lanterne, stendardi, recinto
-    voxBox(Vector3{gx,gy,gz},0,.28f*u,0,34*u,.55f*u,26*u,Color{196,178,150,255});
-    voxBox(Vector3{gx,gy,gz},9*u,.34f*u,8*u,26*u,.6f*u,5*u,Color{214,196,164,255});
-    voxBox(Vector3{gx,gy,gz},-8*u,.34f*u,-6*u,5*u,.6f*u,34*u,Color{214,196,164,255});
-    Vector3 well={gx-8*u,gy,gz+2*u};
-    voxBox(well,0,1.5f*u,0,6*u,3*u,6*u,Color{150,148,158,255});
-    voxBox(well,0,3.2f*u,0,4.4f*u,.7f*u,4.4f*u,Color{70,150,220,255});
-    voxBox(well,-3.2f*u,5*u,0,.8f*u,7*u,.8f*u,Color{130,92,56,255});
-    voxBox(well,3.2f*u,5*u,0,.8f*u,7*u,.8f*u,Color{130,92,56,255});
-    voxBox(well,0,8.8f*u,0,9*u,.8f*u,7*u,Color{150,62,52,255});
+    // --- Villaggio organico: nuclei irregolari, case distanziate, sentieri
+    // curvi in lastre, giardini/alberi tra gli edifici. Niente griglia,
+    // niente piazza rettangolare, niente file dritte di bancarelle/recinti.
+    auto hash01=[&](int i){ return ((unsigned)(i*2654435761u)>>13)%1000/1000.0f; };
+    auto slab=[&](float ox,float oz,float sx,float sz,Color c,float lift=0.22f){
+        voxBox(Vector3{gx+ox*u,groundAt(ox,oz),gz+oz*u},0,lift*u,0,sx*u,0.42f*u,sz*u,c); };
+    auto clearing=[&](float cx,float cz,float rx,float rz,int seed,Color base){
+        for(float x=-rx;x<=rx;x+=2.55f)for(float z=-rz;z<=rz;z+=2.55f){
+            float nx=x/rx,nz=z/rz; float wob=0.82f+0.30f*sinf(atan2f(nz,nx)*3.0f+seed*1.7f)
+                +0.12f*sinf(x*0.23f+z*0.31f+seed);
+            if(nx*nx+nz*nz>wob*wob)continue;
+            int i=(int)((x+80)*3+(z+80)*7+seed*101);
+            if(hash01(i)<0.13f)continue; // buchi d'erba nella pavimentazione
+            Color c=hash01(i+9)<0.28f?shade(base,0.88f):(hash01(i+9)<0.72f?base:shade(base,1.07f));
+            slab(cx+x+(hash01(i+3)-0.5f)*0.7f,cz+z+(hash01(i+5)-0.5f)*0.7f,
+                 2.35f+hash01(i+7)*0.55f,2.35f+hash01(i+11)*0.55f,c,0.18f+hash01(i+13)*0.10f);
+        } };
+    auto pathCurve=[&](float x0,float z0,float cx,float cz,float x1,float z1,float width,int seed){
+        float approx=hypotf(cx-x0,cz-z0)+hypotf(x1-cx,z1-cz);
+        int steps=std::max(6,(int)(approx/2.15f));
+        for(int i=0;i<=steps;i++){ float t=(float)i/steps, mt=1-t;
+            float x=mt*mt*x0+2*mt*t*cx+t*t*x1;
+            float z=mt*mt*z0+2*mt*t*cz+t*t*z1;
+            float dx=2*mt*(cx-x0)+2*t*(x1-cx), dz=2*mt*(cz-z0)+2*t*(z1-cz);
+            float len=std::max(0.001f,hypotf(dx,dz)); float px=-dz/len,pz=dx/len;
+            float taper=0.72f+0.38f*sinf(t*3.14159f);
+            for(int side=-1;side<=1;side+=2){
+                float off=side*width*0.27f*taper+sinf(t*17+seed+side)*0.35f;
+                int h=seed*1000+i*17+side*131;
+                slab(x+px*off,z+pz*off,width*(0.48f+hash01(h)*0.18f)*taper,
+                     2.0f+hash01(h+2)*0.8f,hash01(h+4)<0.3f?Color{205,186,154,255}:Color{222,203,168,255},
+                     0.20f+hash01(h+6)*0.08f);
+            }
+            if(i%3==0){ // ciottoli e ciuffi ai bordi, mai una linea pulita
+                float off=(i%2?1:-1)*width*0.62f;
+                slab(x+px*off,z+pz*off,0.75f,0.75f,Color{158,152,146,255},0.38f);
+                voxBox(Vector3{gx+(x-px*off)*u,groundAt(x-px*off,z-pz*off),gz+(z-pz*off)*u},
+                       0,0.75f*u,0,0.55f*u,1.1f*u,0.55f*u,Color{86,158,72,255});
+            }
+        } };
+    // Piazze e radure collegate, forme organiche sovrapposte
+    clearing(0,1,27,19,3,Color{207,188,154,255});
+    clearing(-15,11,13,10,7,Color{198,180,148,255});
+    clearing(21,-19,16,11,11,Color{213,193,158,255});
+    clearing(-35,39,17,11,17,Color{190,174,140,255});
+    clearing(51,40,18,12,23,Color{196,184,150,255});
+    // Strada principale a S + diramazioni curve verso ogni porta
+    pathCurve(-86,48,-58,30,-34,35,6.2f,31);
+    pathCurve(-34,35,-16,20,2,10,6.6f,37);
+    pathCurve(2,10,24,-2,43,-16,6.2f,41);
+    pathCurve(43,-16,64,-24,88,-38,5.6f,43);
+    pathCurve(8,8,20,16,33,3,5.2f,47);       // casa principale
+    pathCurve(-8,13,-24,24,-37,11,5.0f,53);  // casa blu
+    pathCurve(18,-13,31,-24,41,-16,5.0f,59); // casa verde
+    pathCurve(-13,-6,-31,-18,-45,-9,5.0f,61);// casa viola
+    pathCurve(3,16,-3,38,5,43,4.8f,67);      // casa ambra
+    pathCurve(-3,-14,-10,-38,-8,-47,4.8f,71);// casa ciano
+    pathCurve(14,-8,20,-15,24,-20,5.4f,73);  // mercato
+    pathCurve(-6,8,-12,10,-15,11,4.6f,79);   // pozzo
+    // Case lontane tra loro, scale/orientamenti/specchi diversi
+    Vector3 mainBase=house(34,18,std::min(stage,10),Color{150,62,52,255},Color{226,205,175,255},1.06f,-1.0f,1.0f);
+    if(stage>=6) house(-38,26,std::min(10,stage-2),Color{70,110,160,255},Color{232,220,198,255},0.94f,-1.0f,-1.0f);
+    if(stage>=10)house(42,-30,std::min(10,stage-4),Color{80,140,84,255},Color{238,226,205,255},0.90f,1.0f,-1.0f);
+    if(stage>=14)house(-46,-24,10,Color{150,92,170,255},Color{230,214,200,255},1.08f,1.0f,1.0f);
+    if(stage>=18)house(6,58,10,Color{210,150,60,255},Color{240,230,210,255},0.88f,-1.0f,-1.0f);
+    if(lvl>=3)house(-8,-62,10,Color{90,170,190,255},Color{236,228,212,255},1.00f,1.0f,-1.0f);
+    // Pozzo dettagliato spostato dal centro, in una sua radura
+    Vector3 well={gx-15*u,groundAt(-15,11),gz+11*u};
+    voxBox(well,0,1.5f*u,0,6.4f*u,3*u,6.4f*u,Color{150,148,158,255});
+    for(int i=0;i<10;i++){ float a=i*0.628f;
+        voxBox(well,cosf(a)*3.15f*u,3.15f*u,sinf(a)*3.15f*u,1.25f*u,0.65f*u,1.25f*u,
+               i%2?Color{176,170,164,255}:Color{132,130,140,255}); }
+    voxBox(well,0,3.25f*u,0,4.5f*u,.7f*u,4.5f*u,Color{70,150,220,255});
+    voxBox(well,-3.4f*u,5.4f*u,0,.8f*u,7.6f*u,.8f*u,Color{130,92,56,255});
+    voxBox(well,3.4f*u,5.4f*u,0,.8f*u,7.6f*u,.8f*u,Color{130,92,56,255});
+    voxBox(well,0,8.2f*u,0,8.2f*u,.7f*u,.7f*u,Color{112,76,46,255});
+    for(int r=0;r<3;r++)for(int i=0;i<7;i++)
+        voxBox(well,(-3.6f+i*1.2f)*u,(9.7f-r*0.55f)*u,(r-1)*2.15f*u,1.12f*u,.55f*u,2.5f*u,
+               (i+r)%2?Color{150,62,52,255}:Color{126,50,44,255});
+    voxBox(well,0,6.7f*u,0,.18f*u,3.0f*u,.18f*u,Color{196,172,128,255});
+    voxBox(well,0,4.9f*u,0,1.35f*u,1.5f*u,1.35f*u,Color{112,78,48,255});
+    voxBox(well,0,5.72f*u,0,1.5f*u,.28f*u,1.5f*u,Color{66,64,76,255});
+    // Bancarelle sparse intorno alla radura mercato, non in fila
     const Color stallCols[4]={{210,80,70,255},{80,140,210,255},{90,180,100,255},{230,180,70,255}};
+    const float stallPos[4][3]={{13,-27,1.0f},{27,-13,0.88f},{33,-27,1.08f},{18,-8,0.82f}};
     int stalls=std::clamp(1+stage/5+lvl/2,1,4);
-    for(int i=0;i<stalls;i++){ Vector3 st={gx+(-16+i*11)*u,gy,gz-12*u};
-        voxBox(st,0,2*u,0,8*u,4*u,5*u,Color{170,124,76,255});
-        for(int x=-4;x<=4;x+=4)voxBox(st,x*u,5*u,0,.7f*u,6*u,.7f*u,Color{130,92,56,255});
-        for(int r=0;r<3;r++)voxBox(st,0,(8.2f-r*.55f)*u,(r-1)*2.2f*u,10*u,.65f*u,3.2*u,r%2?WHITE:stallCols[i]);
-        for(int k=0;k<5;k++)voxBox(st,(-3+k*1.5f)*u,4.55f*u,1.2f*u,1.15f*u,1.15f*u,1.15f*u,
-            k%2?Color{240,170,70,255}:Color{120,200,90,255}); // merci colorate
+    for(int i=0;i<stalls;i++){ float sx=stallPos[i][0],sz=stallPos[i][1],ss=stallPos[i][2];
+        Vector3 st={gx+sx*u,groundAt(sx,sz),gz+sz*u};
+        voxBox(st,0,2*ss*u,0,8*ss*u,4*ss*u,5*ss*u,Color{170,124,76,255});
+        for(int x=-4;x<=4;x+=4)for(int z=-2;z<=2;z+=4)
+            voxBox(st,x*ss*u,5*ss*u,z*ss*u,.7f*u,6*ss*u,.7f*u,Color{130,92,56,255});
+        for(int r=0;r<4;r++)for(int k=0;k<6;k++)
+            voxBox(st,(-4.4f+k*1.76f)*ss*u,(8.5f-r*.5f)*ss*u,(r-1.5f)*1.85f*ss*u,
+                   1.68f*ss*u,.55f*u,2.1f*ss*u,(k+r)%2?WHITE:stallCols[i]);
+        for(int k=0;k<7;k++)voxBox(st,(-3.2f+k*1.08f)*ss*u,4.55f*ss*u,(k%2?1.35f:-0.4f)*ss*u,
+            1.0f*u,1.0f*u,1.0f*u,k%3==0?Color{240,170,70,255}:k%3==1?Color{120,200,90,255}:Color{225,90,110,255});
+        voxBox(st,5.2f*ss*u,1.2f*u,2.8f*ss*u,2.6f*u,2.4f*u,2.6f*u,Color{176,128,78,255});
+        voxBox(st,-5.4f*ss*u,1.0f*u,-2.4f*ss*u,2.2f*u,2.0f*u,2.2f*u,Color{150,104,62,255});
     }
-    // Icone servizi fluttuanti sopra bancarelle: fabbro/incanto/mercante/cucina
     { const Color svc[4]={{255,150,60,255},{186,130,255,255},{255,214,110,255},{120,255,150,255}};
       for(int i=0;i<stalls;i++){ float bob=sinf(time*2.4f+i*1.7f)*0.7f;
-          Vector3 ip={gx+(-16+i*11)*u,gy+(12.5f+bob)*u,gz-12*u};
+          Vector3 ip={gx+stallPos[i][0]*u,groundAt(stallPos[i][0],stallPos[i][1])+(13.0f+bob)*u,gz+stallPos[i][1]*u};
           voxBox(ip,0,0,0,2.0f*u,2.0f*u,2.0f*u,svc[i]);
           voxBox(ip,0,0,1.15f*u,1.0f*u,1.0f*u,0.4f*u,WHITE);
           voxBox(ip,0,-2.2f*u,0,0.55f*u,1.6f*u,0.55f*u,svc[i]); } }
-    for(int i=0;i<6;i++){ float a=i*1.047f; Vector3 lp={gx+cosf(a)*24*u,gy,gz+sinf(a)*19*u};
-        voxBox(lp,0,4.5f*u,0,.8f*u,9*u,.8f*u,Color{92,70,52,255});
-        voxBox(lp,0,9.6f*u,0,1.7f*u,1.7f*u,1.7f*u,Color{255,214,130,255});
-        if(i%2==0)voxBox(lp,1.5f*u,7.6f*u,0,2.6f*u,3.8f*u,.35f*u,stallCols[i%4]); }
-    for(int x=-26;x<=26;x+=4){ if(abs(x)<5)continue;
-        voxBox(Vector3{gx+x*u,gy,gz+26*u},0,1.8f*u,0,.65f*u,3.6f*u,.65f*u,Color{150,108,64,255}); }
-    voxBox(Vector3{gx,gy,gz+26*u},-16*u,2.7f*u,0,22*u,.55f*u,.55f*u,Color{170,124,76,255});
-    voxBox(Vector3{gx,gy,gz+26*u},16*u,2.7f*u,0,22*u,.55f*u,.55f*u,Color{170,124,76,255});
-    // NPC con routine: costruttori al cantiere, mercante, abitanti in piazza, guardia
-    for(int i=0;i<3;i++){ float a=time*.35f+i*2.1f;
-        Vector3 np={mainBase.x+cosf(a)*12*u,gy,mainBase.z+sinf(a)*9*u};
-        drawHero(np,-a,i%4,time*6+i,false,true,(i*7+3)%30); }
+    // Alberi dettagliati tra le case: tronchi a segmenti, chiome a grappoli
+    auto tree=[&](float ox,float oz,float sc,Color leaf,Color leaf2,int seed){
+        Vector3 tp={gx+ox*u,groundAt(ox,oz),gz+oz*u};
+        for(int i=0;i<7;i++)voxBox(tp,sinf(i*0.7f+seed)*0.35f*u,(1.2f+i*1.35f)*sc*u,cosf(i*0.5f+seed)*0.25f*u,
+            (1.55f-i*0.11f)*sc*u,1.5f*sc*u,(1.55f-i*0.11f)*sc*u,i%2?Color{112,76,46,255}:Color{92,60,36,255});
+        for(int i=0;i<5;i++){ float a=seed+i*1.256f;
+            voxBox(tp,cosf(a)*2.2f*sc*u,(8.2f+i%2)*sc*u,sinf(a)*2.2f*sc*u,2.6f*sc*u,.65f*u,.65f*u,Color{92,60,36,255}); }
+        for(int i=0;i<34;i++){ float a=hash01(seed*100+i)*6.283f, rr=hash01(seed*100+i+40)*4.6f;
+            float yy=9.2f+hash01(seed*100+i+80)*5.2f-(rr*rr)*0.10f;
+            float s=(1.7f+hash01(seed*100+i+120)*1.7f)*sc;
+            voxBox(tp,cosf(a)*rr*sc*u,yy*sc*u,sinf(a)*rr*sc*u,s*u,s*0.82f*u,s*u,
+                   i%4==0?leaf2:(i%2?leaf:shade(leaf,0.82f))); }
+        for(int i=0;i<7;i++){ float a=i*0.9f+seed;
+            voxBox(tp,cosf(a)*4.4f*sc*u,(8.4f+(i%3))*sc*u,sinf(a)*4.4f*sc*u,.55f*u,.55f*u,.55f*u,
+                   i%2?Color{255,170,200,255}:Color{255,225,120,255}); }
+    };
+    const float treePos[][3]={{-24,29,1.05f},{-4,34,0.9f},{18,34,1.15f},{52,28,1.0f},{58,-6,1.2f},
+        {28,-42,0.95f},{-24,-34,1.1f},{-58,-8,1.0f},{-60,18,0.88f},{-18,-52,1.12f},
+        {16,-58,0.92f},{-28,52,1.0f},{28,58,0.9f},{64,44,1.08f},{-66,-34,0.96f}};
+    for(int i=0;i<15;i++){
+        Color leaf=i%5==3?Color{238,150,190,255}:i%3==0?Color{66,142,66,255}:Color{82,164,74,255};
+        tree(treePos[i][0],treePos[i][1],treePos[i][2],leaf,shade(leaf,1.18f),i+3);
+    }
+    // Orti curvi e aiuole libere nei vuoti tra case e sentieri
+    auto garden=[&](float cx,float cz,float bend,int seed){
+        for(int row=0;row<5;row++)for(int i=0;i<9;i++){
+            float x=cx-8+i*2.0f, z=cz+row*2.3f+sinf(i*0.65f+seed)*bend;
+            slab(x,z,1.8f,1.9f,row%2?Color{104,74,50,255}:Color{92,64,44,255},0.34f);
+            voxBox(Vector3{gx+x*u,groundAt(x,z),gz+z*u},0,1.05f*u,0,.72f*u,1.15f*u,.72f*u,
+                   (i+row)%3?Color{76,156,68,255}:Color{112,190,82,255});
+            if((i+row)%4==0)voxBox(Vector3{gx+x*u,groundAt(x,z),gz+z*u},0,1.85f*u,0,.48f*u,.48f*u,.48f*u,
+                   row%2?Color{245,120,90,255}:Color{255,220,110,255});
+        } };
+    garden(-35,38,1.5f,5); garden(51,39,-1.2f,9); garden(-58,42,1.0f,13);
+    // Recinti ad arco spezzati intorno a orto/prato, con varchi
+    auto fenceArc=[&](float cx,float cz,float rx,float rz,float a0,float a1){
+        int n=std::max(4,(int)(fabsf(a1-a0)*9));
+        for(int i=0;i<=n;i++){ float t=(float)i/n,a=a0+(a1-a0)*t;
+            if(i%7==3)continue;
+            float x=cx+cosf(a)*rx,z=cz+sinf(a)*rz;
+            voxBox(Vector3{gx+x*u,groundAt(x,z),gz+z*u},0,1.55f*u,0,.58f*u,3.1f*u,.58f*u,Color{150,108,64,255});
+            voxBox(Vector3{gx+x*u,groundAt(x,z),gz+z*u},0,2.65f*u,0,2.5f*u,.42f*u,.42f*u,Color{170,124,76,255});
+            voxBox(Vector3{gx+x*u,groundAt(x,z),gz+z*u},0,1.45f*u,0,2.5f*u,.38f*u,.38f*u,Color{190,142,90,255});
+        } };
+    fenceArc(-35,43,15,10,3.4f,6.0f); fenceArc(51,44,17,11,0.2f,2.8f);
+    fenceArc(-58,45,13,9,3.8f,6.1f);
+    // Lanterne e stendardi lungo le curve, posizioni irregolari
+    const float lampPos[][2]={{-30,31},{-12,17},{10,5},{30,-8},{48,-20},{-24,18},{24,12},
+        {-32,-13},{8,34},{-6,-34},{18,-24},{-46,8},{58,12}};
+    for(int i=0;i<13;i++){ float lx=lampPos[i][0],lz=lampPos[i][1];
+        Vector3 lp={gx+lx*u,groundAt(lx,lz),gz+lz*u};
+        voxBox(lp,0,4.5f*u,0,.75f*u,9*u,.75f*u,Color{92,70,52,255});
+        voxBox(lp,0,9.35f*u,0,1.9f*u,.45f*u,1.9f*u,Color{70,52,42,255});
+        voxBox(lp,0,8.45f*u,0,1.45f*u,1.45f*u,1.45f*u,Color{255,214,130,255});
+        if(i%3==0){ voxBox(lp,1.35f*u,7.2f*u,0,2.2f*u,3.6f*u,.32f*u,stallCols[i%4]);
+                    voxBox(lp,1.35f*u,7.2f*u,.24f*u,.9f*u,.9f*u,.18f*u,GOLD); }
+    }
+    // NPC: costruttori, abitanti su percorsi ellittici larghi e ondulati
+    for(int i=0;i<3;i++){ float a=time*.30f+i*2.1f;
+        float ox=34+cosf(a)*15,oz=18+sinf(a)*11;
+        drawHero(Vector3{gx+ox*u,groundAt(ox,oz),gz+oz*u},-a,i%4,time*6+i,false,true,(i*7+3)%30); }
     int inhabitants=std::clamp(2+stage/3+lvl,2,10);
     for(int i=0;i<inhabitants;i++){
-        float speed=0.10f+(i%4)*0.025f; float a=time*speed+i*2.399f;
-        float rad=(13+(i%3)*6)*u;
-        Vector3 np={gx+cosf(a)*rad,gy,gz+sinf(a)*rad*0.72f};
-        float yaw=atan2f(-sinf(a),-cosf(a)*0.72f);
-        drawHero(np,yaw,i%4,time*6.5f+i*1.7f,false,true,(i*5+1)%30);
+        float speed=0.055f+(i%4)*0.014f; float a=time*speed+i*2.399f;
+        float rx=24+(i%4)*11,rz=17+(i%3)*9;
+        float ox=cosf(a)*rx+sinf(a*3+i)*3.0f,oz=sinf(a)*rz+cosf(a*2+i)*2.5f;
+        drawHero(Vector3{gx+ox*u,groundAt(ox,oz),gz+oz*u},atan2f(-sinf(a),-cosf(a)),
+                 i%4,time*6.5f+i*1.7f,false,true,(i*5+1)%30);
     }
-    // Mercante fermo alla bancarella + guardia che pattuglia il recinto
-    drawHero(Vector3{gx-16*u,gy,gz-8.5f*u},3.14159f,1,sinf(time*2)*0.4f,false,true,26);
-    float patrol=sinf(time*0.22f)*22*u;
-    drawHero(Vector3{gx+patrol,gy,gz+23*u},cosf(time*0.22f)>0?1.57f:-1.57f,2,time*7,false,true,1);
-
-    // Props villaggio micro-dettaglio reference: casse, cartello, fiori, cristalli
-    for(int i=0;i<6;i++){ Vector3 cp={gx+(-24+i*9)*u,gy,gz+18*u};
-        voxBox(cp,0,1.25f*u,0,3.4f*u,2.5f*u,3.4f*u,Color{176,128,78,255});
-        voxBox(cp,0,1.25f*u,1.78f*u,3.55f*u,0.42f*u,0.24f*u,Color{118,78,44,255});
-        voxBox(cp,0,2.62f*u,0,3.55f*u,0.34f*u,3.55f*u,Color{198,148,92,255});
-        voxBox(cp,1.78f*u,1.25f*u,0,0.24f*u,2.55f*u,3.55f*u,Color{118,78,44,255});
-    }
-    { Vector3 sp={gx+14*u,gy,gz-2*u}; // cartello + lanterna + stendardo
+    drawHero(Vector3{gx+13*u,groundAt(13,-21),gz-21*u},3.14159f,1,sinf(time*2)*0.4f,false,true,26);
+    float patrolA=time*0.10f;
+    float patrolX=cosf(patrolA)*52,patrolZ=sinf(patrolA)*36+6;
+    drawHero(Vector3{gx+patrolX*u,groundAt(patrolX,patrolZ),gz+patrolZ*u},
+             atan2f(-sinf(patrolA),-cosf(patrolA)),2,time*7,false,true,1);
+    // Cluster di casse/barili vicino a case e mercato, non una fila
+    const float cratePos[][2]={{24,27},{45,9},{-29,35},{-48,17},{31,-39},{-56,-15},{4,47},{4,-51},{24,-29}};
+    for(int i=0;i<9;i++){ float cx=cratePos[i][0],cz=cratePos[i][1];
+        for(int k=0;k<3;k++){ float ox=cx+(k==1?3.2f:k==2?1.4f:0),oz=cz+(k==2?2.7f:0);
+            float s=k==2?2.2f:3.1f;
+            Vector3 cp={gx+ox*u,groundAt(ox,oz),gz+oz*u};
+            voxBox(cp,0,(s*0.5f+(k==2?2.4f:0))*u,0,s*u,s*0.82f*u,s*u,k%2?Color{150,104,62,255}:Color{176,128,78,255});
+            voxBox(cp,0,(s*0.5f+(k==2?2.4f:0))*u,(s*0.52f)*u,(s+0.18f)*u,.38f*u,.22f*u,Color{118,78,44,255});
+            voxBox(cp,0,(s*0.94f+(k==2?2.4f:0))*u,0,(s+0.18f)*u,.3f*u,(s+0.18f)*u,Color{198,148,92,255});
+        } }
+    { Vector3 sp={gx+7*u,groundAt(7,14),gz+14*u}; // cartello al bivio curvo
       voxBox(sp,0,5*u,0,.75f*u,10*u,.75f*u,Color{112,76,46,255});
       voxBox(sp,2.4f*u,8.6f*u,0,5.4f*u,2.2f*u,.45f*u,Color{176,128,78,255});
+      voxBox(sp,-2.2f*u,6.9f*u,0,4.6f*u,1.8f*u,.45f*u,Color{150,104,62,255});
       voxBox(sp,2.4f*u,8.6f*u,.32f*u,4.5f*u,.42f*u,.2f*u,Color{92,58,34,255});
-      voxBox(sp,-2.8f*u,9.2f*u,0,4.6f*u,.65f*u,.65f*u,Color{92,62,40,255});
-      voxBox(sp,-4.7f*u,7.5f*u,0,1.65f*u,2.5f*u,1.65f*u,Color{255,214,130,255});
-      voxBox(sp,-4.7f*u,8.95f*u,0,2.05f*u,.45f*u,2.05f*u,Color{70,52,42,255});
+      voxBox(sp,-4.7f*u,8.0f*u,0,1.65f*u,2.5f*u,1.65f*u,Color{255,214,130,255});
       voxBox(sp,5.8f*u,6.4f*u,0,3.1f*u,5.8f*u,.32f*u,Color{92,52,150,255});
       voxBox(sp,5.8f*u,6.4f*u,.24f*u,1.25f*u,1.25f*u,.18f*u,GOLD);
     }
-    for(int i=0;i<42;i++){ float a=i*2.399f; float rr=(18+(i%7)*3.2f)*u;
-        Vector3 fp={gx+cosf(a)*rr,gy+0.75f*u,gz+sinf(a)*rr*0.72f};
-        voxBox(fp,0,0,0,.55f*u,.75f*u,.55f*u,i%3==0?Color{255,150,190,255}:i%3==1?Color{255,225,120,255}:Color{245,245,255,255});
-        voxBox(fp,0,-.55f*u,0,.28f*u,.65f*u,.28f*u,Color{70,150,70,255});
+    // Prati fioriti diffusi nei vuoti, densita' irregolare
+    for(int i=0;i<150;i++){ float a=hash01(i*3+1)*6.283f,rr=18+hash01(i*3+2)*58;
+        float ox=cosf(a)*rr,oz=sinf(a)*rr*0.78f+4;
+        if(fabsf(ox)<24&&fabsf(oz)<17)continue;
+        Vector3 fp={gx+ox*u,groundAt(ox,oz),gz+oz*u};
+        voxBox(fp,0,0.85f*u,0,.52f*u,.68f*u,.52f*u,i%4==0?Color{255,150,190,255}:i%4==1?Color{255,225,120,255}:i%4==2?Color{245,245,255,255}:Color{190,150,255,255});
+        voxBox(fp,0,0.38f*u,0,.26f*u,.7f*u,.26f*u,Color{70,150,70,255});
+        if(i%5==0)voxBox(fp,0.8f*u,0.55f*u,0.4f*u,1.15f*u,.85f*u,1.15f*u,Color{76,150,68,255});
     }
-    for(int i=0;i<5;i++){ Vector3 cr={gx+(27+i*1.7f)*u,gy,gz-24*u};
-        voxBox(cr,0,(1.6f+i*0.55f)*u,0,1.15f*u,(3.2f+i*1.1f)*u,1.15f*u,i%2?Color{150,90,255,255}:Color{96,220,255,255});
-        voxBox(cr,0,(3.5f+i*1.1f)*u,0,.62f*u,.9f*u,.62f*u,WHITE);
+    for(int i=0;i<7;i++){ float ox=66+i*1.8f,oz=-42+sinf(i)*2.0f;
+        Vector3 cr={gx+ox*u,groundAt(ox,oz),gz+oz*u};
+        voxBox(cr,0,(1.6f+i*0.5f)*u,0,1.15f*u,(3.2f+i)*u,1.15f*u,i%2?Color{150,90,255,255}:Color{96,220,255,255});
+        voxBox(cr,0,(3.5f+i)*u,0,.62f*u,.9f*u,.62f*u,WHITE);
     }
-    // Animali voxel semplici quando il villaggio cresce
-    if(stage>=8)for(int i=0;i<3;i++){ float a=time*0.16f+i*2.1f;
-        Vector3 ap={gx+cosf(a)*30*u,gy+1.1f*u,gz+20*u+sinf(a)*5*u};
-        voxBox(ap,0,0,0,4.2f*u,2.6f*u,2.4f*u,i==0?Color{240,238,232,255}:Color{196,160,120,255});
-        voxBox(ap,2.7f*u,.8f*u,0,1.8f*u,1.8f*u,1.8f*u,i==0?Color{230,226,220,255}:Color{170,132,96,255});
+    if(stage>=8)for(int i=0;i<4;i++){ float a=time*0.11f+i*1.7f;
+        float ox=51+cosf(a)*(8+i*2.5f),oz=42+sinf(a)*(5+i*1.4f);
+        Vector3 ap={gx+ox*u,groundAt(ox,oz)+1.1f*u,gz+oz*u};
+        voxBox(ap,0,0,0,4.2f*u,2.6f*u,2.4f*u,i%2?Color{196,160,120,255}:Color{240,238,232,255});
+        voxBox(ap,2.7f*u,.8f*u,0,1.8f*u,1.8f*u,1.8f*u,i%2?Color{170,132,96,255}:Color{230,226,220,255});
         for(int lx=-1;lx<=1;lx+=2)for(int lz=-1;lz<=1;lz+=2)
             voxBox(ap,lx*1.5f*u,-1.9f*u,lz*.8f*u,.65f*u,1.8f*u,.65f*u,Color{120,96,72,255}); }
 }
@@ -10241,7 +10377,7 @@ int main(int argc, char** argv) {
          strcmp(autotestView,"arch")==0 || strcmp(autotestView,"altar")==0 ||
          strcmp(autotestView,"mine")==0 || strcmp(autotestView,"portalclose")==0 ||
          strcmp(autotestView,"garden")==0 || strcmp(autotestView,"ruinsentrance")==0 || strcmp(autotestView,"dungeontour")==0 || strcmp(autotestView,"biometour")==0 || strcmp(autotestView,"forestentrance")==0 || strcmp(autotestView,"mountainentrance")==0 || strcmp(autotestView,"celestialentrance")==0);
-    float cameraDistance = (autotest&&autotestView&&(strcmp(autotestView,"demoboss")==0||strcmp(autotestView,"demoancestral")==0||strcmp(autotestView,"demotour")==0)) ? 3.05f : (inDungeon ? 1.85f :
+    float cameraDistance = (autotest&&autotestView&&strcmp(autotestView,"demovillage2")==0) ? 4.35f : (autotest&&autotestView&&(strcmp(autotestView,"demoboss")==0||strcmp(autotestView,"demoancestral")==0||strcmp(autotestView,"demotour")==0)) ? 3.05f : (inDungeon ? 1.85f :
         ((autotest && autotestView && strcmp(autotestView, "cave") == 0)
         ? 0.85f : (propCloseView ? ((strcmp(autotestView,"village")==0||strcmp(autotestView,"grove")==0||
                                      strcmp(autotestView,"ruins")==0||strcmp(autotestView,"portal")==0)
@@ -10457,7 +10593,7 @@ int main(int argc, char** argv) {
         }
         {
             bool nearVillage=false;
-            if(!inDungeon&&gDetailVillageSpotOk){float dx=player.position.x/CUBE_SIZE-gDetailVillageSpot.x,dz=player.position.z/CUBE_SIZE-gDetailVillageSpot.y;nearVillage=dx*dx+dz*dz<42*42;}
+            if(!inDungeon&&gDetailVillageSpotOk){float dx=player.position.x/CUBE_SIZE-gDetailVillageSpot.x,dz=player.position.z/CUBE_SIZE-gDetailVillageSpot.y;nearVillage=dx*dx+dz*dz<82*82;}
             if(autotest&&autotestView&&strcmp(autotestView,"demotour")==0){
                 if(autotestFrame==70){gGame.menu=1;gGame.menuSel=17;}
                 if(autotestFrame==130){gGame.menu=0;playerAttack(player.position,player.yaw,true);}
@@ -11291,7 +11427,7 @@ int main(int argc, char** argv) {
             EndBlendMode();
 
             if (inDungeon) drawDungeonMinimap(player.position);
-            { bool _nv=false; if(!inDungeon&&gDetailVillageSpotOk){float dx=player.position.x/CUBE_SIZE-gDetailVillageSpot.x,dz=player.position.z/CUBE_SIZE-gDetailVillageSpot.y;_nv=dx*dx+dz*dz<42*42;}
+            { bool _nv=false; if(!inDungeon&&gDetailVillageSpotOk){float dx=player.position.x/CUBE_SIZE-gDetailVillageSpot.x,dz=player.position.z/CUBE_SIZE-gDetailVillageSpot.y;_nv=dx*dx+dz*dz<82*82;}
               drawGameUI(inDungeon,_nv); }
             if (articulatedTour) {
                 int tw = MeasureText(articulatedCaption, 30);
