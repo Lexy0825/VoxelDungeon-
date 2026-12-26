@@ -6166,7 +6166,7 @@ static void buildChunkMesh(int cx, int cz) {
 // lo stesso sistema con seed derivato: layout deterministico, collisioni
 // proprie, camera cutaway e ritorno esatto al punto di ingresso.
 // ----------------------------------------------------------------------------
-constexpr int DUN_X = 320, DUN_Y = 36, DUN_Z = 264; // dungeon larghi casuali (tutti i biomi)
+constexpr int DUN_X = 448, DUN_Y = 36, DUN_Z = 368; // Night29: griglia allargata, camere/corridoi proporzionati boss+party
 static std::vector<uint8_t> gDunGrid, gDunCarved, gDunBlocked;
 static std::vector<LightSource> gDunLights;
 struct DunRoom { int x, z, w, d; const char* name; int role; int degree; int depth; int shape; int variant; int event; };
@@ -6277,27 +6277,28 @@ static void generateDungeon(uint32_t seed, int kind=0){
     auto rndi=[&](int lo,int hi){ return lo + (int)(rnd()*(float)(hi-lo+1)); };
     // Mappa larga e vuota: stanze lontane, gap grandi (void tra isole),
     // dimensioni/aspetti molto vari, forme L/T/croce. Niente griglia.
-    const int targetRooms = (kind==1||kind==3) ? rndi(15,18) : rndi(16,19);
-    for(int attempt=0; attempt<28000 && (int)gDunRooms.size()<targetRooms; attempt++){
-        float relax = attempt>20000 ? 0.42f : (attempt>12000 ? 0.68f : 1.0f);
+    const int targetRooms = (kind==1||kind==3) ? rndi(13,16) : rndi(14,17); // camere piu' grandi: meno, ma enormi
+    for(int attempt=0; attempt<60000 && (int)gDunRooms.size()<targetRooms; attempt++){
+        float relax = attempt>42000 ? 0.42f : (attempt>24000 ? 0.68f : 1.0f);
         int w,d; float aspect=rnd();
-        if(aspect<0.16f){ w=rndi(34,50); d=rndi(11,17); }        // sala lunga
-        else if(aspect<0.32f){ w=rndi(11,17); d=rndi(32,48); }   // sala verticale
-        else if(aspect<0.55f){ w=rndi(12,20); d=rndi(11,19); }   // piccola
-        else if(aspect<0.85f){ w=rndi(19,31); d=rndi(16,28); }   // media
-        else { w=rndi(29,42); d=rndi(24,36); }                   // grande
+        // Night 29: camere ricalcolate ~1.7x (boss O28 celle + party 4 + AoE)
+        if(aspect<0.16f){ w=rndi(58,82); d=rndi(26,34); }        // sala lunga
+        else if(aspect<0.32f){ w=rndi(26,34); d=rndi(54,76); }   // sala verticale
+        else if(aspect<0.55f){ w=rndi(24,32); d=rndi(22,30); }   // piccola (come media di prima)
+        else if(aspect<0.85f){ w=rndi(36,50); d=rndi(32,44); }   // media
+        else { w=rndi(54,70); d=rndi(46,60); }                   // grande / arena boss
         int x = rndi(5, DUN_X-6-w);
         int z = rndi(5, DUN_Z-6-d);
-        int gap = (int)(rndi(20,31)*relax);
+        int gap = (int)(rndi(26,40)*relax);
         bool ok=true;
         for(auto&r:gDunRooms){
             if(x-gap < r.x+r.w && x+w+gap > r.x && z-gap < r.z+r.d && z+d+gap > r.z) ok=false;
             int dcx=(x+w/2)-(r.x+r.w/2), dcz=(z+d/2)-(r.z+r.d/2);
-            if(dcx*dcx+dcz*dcz < (int)(58*relax)*(int)(58*relax)) ok=false;
+            if(dcx*dcx+dcz*dcz < (int)(80*relax)*(int)(80*relax)) ok=false;
         }
         if(ok){
             float sh=rnd(); int shape = sh<0.34f?0:(sh<0.62f?1:(sh<0.86f?2:3));
-            if(w<15||d<13) shape = (sh<0.6f?0:1); // piccole: niente T/croce strozzate
+            if(w<26||d<24) shape = (sh<0.6f?0:1); // piccole: niente T/croce strozzate
             gDunRooms.push_back(DunRoom{x,z,w,d,"Stanza",0,0,0,shape,rndi(0,3),0});
         }
     }
@@ -6310,7 +6311,7 @@ static void generateDungeon(uint32_t seed, int kind=0){
     // di svolta (forme a L/Z come lo schizzo) che evita le stanze terze
     // allargate di meta' larghezza, cosi' lo scavo non apre varchi extra
     // e la porta del tesoro sigilla davvero l'unico ingresso.
-    auto corridorPathDirect=[&](int ax,int az,int bx,int bz,int a,int b,bool horizFirst,int width=6){
+    auto corridorPathDirect=[&](int ax,int az,int bx,int bz,int a,int b,bool horizFirst,int width=14){
         std::pair<int,int> A{ax,az},B{bx,bz};
         const int W=DUN_X,H=DUN_Z,N=W*H;
         auto idx=[&](int x,int z){return z*W+x;};
@@ -6361,28 +6362,28 @@ static void generateDungeon(uint32_t seed, int kind=0){
     };
     // Corridoi lunghi con gomiti veri: waypoint sfalsato a meta' percorso
     // (anche due per tratte lunghissime), come lo schizzo a mano.
-    auto corridorPath=[&](int a,int b,bool horizFirst,int width=6){
+    auto corridorPath=[&](int a,int b,bool horizFirst,int width=14){ // Night29: corridoio = camera piccola di prima
         auto A=center(a),B=center(b);
         int manhattan=abs(A.first-B.first)+abs(A.second-B.second);
-        if(manhattan<72) return corridorPathDirect(A.first,A.second,B.first,B.second,a,b,horizFirst,width);
-        int nWp = manhattan>154?2:1;
+        if(manhattan<100) return corridorPathDirect(A.first,A.second,B.first,B.second,a,b,horizFirst,width);
+        int nWp = manhattan>210?2:1;
         std::vector<std::pair<int,int>> pts; pts.push_back(A);
         for(int i=1;i<=nWp;i++){
             float t=(float)i/(float)(nWp+1);
             int mx=(int)(A.first+(B.first-A.first)*t);
             int mz=(int)(A.second+(B.second-A.second)*t);
             float h=hash3D(a*7+i,b*13-i,29,seed);
-            int off=(int)((h-0.5f)*2.0f*36.0f);
-            if(abs(off)<18) off=(off<0?-1:1)*rndi(18,32);
+            int off=(int)((h-0.5f)*2.0f*48.0f);
+            if(abs(off)<24) off=(off<0?-1:1)*rndi(24,44);
             bool horizMain=abs(B.first-A.first)>=abs(B.second-A.second);
             int wx=horizMain?mx:mx+off, wz=horizMain?mz+off:mz;
-            wx=std::max(8,std::min(DUN_X-9,wx)); wz=std::max(8,std::min(DUN_Z-9,wz));
+            wx=std::max(14,std::min(DUN_X-15,wx)); wz=std::max(14,std::min(DUN_Z-15,wz));
             auto insideThird=[&](int px,int pz){
                 for(int r2=0;r2<nR;r2++){ if(r2==a||r2==b) continue; auto&r=gDunRooms[r2];
-                    if(px>=r.x-6&&px<r.x+r.w+6&&pz>=r.z-6&&pz<r.z+r.d+6) return true; }
+                    if(px>=r.x-10&&px<r.x+r.w+10&&pz>=r.z-10&&pz<r.z+r.d+10) return true; }
                 return false; };
             if(insideThird(wx,wz)){ int wx2=horizMain?mx:mx-off, wz2=horizMain?mz-off:mz;
-                wx2=std::max(8,std::min(DUN_X-9,wx2)); wz2=std::max(8,std::min(DUN_Z-9,wz2));
+                wx2=std::max(14,std::min(DUN_X-15,wx2)); wz2=std::max(14,std::min(DUN_Z-15,wz2));
                 if(!insideThird(wx2,wz2)){wx=wx2;wz=wz2;} }
             pts.push_back({wx,wz});
         }
@@ -6410,7 +6411,7 @@ static void generateDungeon(uint32_t seed, int kind=0){
         }
         bool hf = hash3D(ba,bb,11,seed)<0.5f;
         if(pathHitsRoom(corridorPath(ba,bb,hf),ba,bb)) hf=!hf;
-        int width = (added%3==0)?4:5;
+        int width = (added%3==0)?12:14; // mostri/bruti ci stanno e si incrociano
         gDunEdges.push_back(DunEdge{ba,bb,width,hf,false});
         inTree[bb]=1;
     }
@@ -6419,15 +6420,21 @@ static void generateDungeon(uint32_t seed, int kind=0){
     // tesoro dead-end lontano (niente loop su di lui: la porta deve servire).
     int spawnRoom=0; float spawnScore=-1e30f;
     for(int i=0;i<nR;i++){ auto c=center(i); float sc=(float)c.second*1.4f-(float)c.first;
-        if(gDunRooms[i].w>=14&&gDunRooms[i].d>=12&&sc>spawnScore){spawnScore=sc;spawnRoom=i;} }
+        if(gDunRooms[i].w>=26&&gDunRooms[i].d>=24&&sc>spawnScore){spawnScore=sc;spawnRoom=i;} }
     std::vector<int> depth(nR,-1); depth[spawnRoom]=0;
     for(int iter=0;iter<nR;iter++) for(auto&e:gDunEdges){
         if(depth[e.a]>=0&&depth[e.b]<0) depth[e.b]=depth[e.a]+1;
         if(depth[e.b]>=0&&depth[e.a]<0) depth[e.a]=depth[e.b]+1;
     }
     int altarRoom=spawnRoom, treasureRoom=-1;
-    for(int i=0;i<nR;i++){ gDunRooms[i].depth=depth[i];
-        if(i!=spawnRoom&&depth[i]>=depth[altarRoom]&&gDunRooms[i].w>=15) altarRoom=i; }
+    for(int i=0;i<nR;i++) gDunRooms[i].depth=depth[i];
+    // Arena boss: stanza lontana E grande (boss O28 + party + telegraph AoE)
+    { float bestScore=-1e30f;
+      for(int i=0;i<nR;i++){ if(i==spawnRoom) continue;
+          float sc=(float)depth[i]*2600.0f+(float)(gDunRooms[i].w*gDunRooms[i].d);
+          if(gDunRooms[i].w>=36&&gDunRooms[i].d>=32&&sc>bestScore){bestScore=sc;altarRoom=i;} }
+      if(bestScore<0) for(int i=0;i<nR;i++)
+          if(i!=spawnRoom&&depth[i]>=depth[altarRoom]) altarRoom=i; }
     float treasureScore=-1.0f;
     for(int i=0;i<nR;i++){ if(i==spawnRoom||i==altarRoom) continue;
         float sc=(degree(i)==1?100.0f:0.0f)+(float)depth[i]*7.0f+(float)sqrtf(dist2(i,spawnRoom))*0.22f;
@@ -6437,23 +6444,23 @@ static void generateDungeon(uint32_t seed, int kind=0){
     std::vector<std::pair<float,std::pair<int,int>>> cand;
     for(int a=0;a<nR;a++) for(int b=a+1;b<nR;b++){
         bool linked=false; for(auto&e:gDunEdges) if((e.a==a&&e.b==b)||(e.a==b&&e.b==a)) linked=true;
-        if(!linked&&a!=treasureRoom&&b!=treasureRoom) cand.push_back({fabsf(sqrtf(dist2(a,b))-88.0f),{a,b}});
+        if(!linked&&a!=treasureRoom&&b!=treasureRoom) cand.push_back({fabsf(sqrtf(dist2(a,b))-122.0f),{a,b}});
     }
     std::sort(cand.begin(),cand.end());
     for(auto&cd:cand){ if(loopsAdded>=loopsWanted) break; int a=cd.second.first,b=cd.second.second;
-        if(cd.first>70.0f) continue;
+        if(cd.first>96.0f) continue;
         if(degree(a)>=4||degree(b)>=4) continue;
         bool hf=hash3D(a,b,13,seed)<0.5f;
         if(pathHitsRoom(corridorPath(a,b,hf),a,b)){ hf=!hf;
             if(pathHitsRoom(corridorPath(a,b,hf),a,b)) continue; }
-        gDunEdges.push_back(DunEdge{a,b,4,hf,true}); loopsAdded++;
+        gDunEdges.push_back(DunEdge{a,b,12,hf,true}); loopsAdded++;
     }
     // Corridoio piu' lungo = ponte principale (dressing castello/lanterne).
     int longestEdge=0; float longestLen=-1;
     for(int i=0;i<(int)gDunEdges.size();i++){ auto A=center(gDunEdges[i].a),B=center(gDunEdges[i].b);
         float len=(float)(abs(A.first-B.first)+abs(A.second-B.second));
         if(len>longestLen){longestLen=len;longestEdge=i;} }
-    gDunEdges[longestEdge].width=6;
+    gDunEdges[longestEdge].width=18; // viale principale / ponte
     // Stanza pozza/fontana: grande, a meta' percorso.
     int poolRoom=-1; float poolScore=-1;
     for(int i=0;i<nR;i++){ if(i==spawnRoom||i==altarRoom||i==treasureRoom) continue;
@@ -6599,7 +6606,7 @@ static void generateDungeon(uint32_t seed, int kind=0){
                !gDunBlocked[dunMapIdx(x,z)]&&dunGet(x,1,z)==AIR;
     };
     // Pilastri agli angoli delle stanze grandi.
-    for(auto&r:gDunRooms){ if(r.w<16||r.d<14) continue;
+    for(auto&r:gDunRooms){ if(r.w<26||r.d<24) continue;
         const int px[4]={r.x+2,r.x+r.w-3,r.x+2,r.x+r.w-3};
         const int pz[4]={r.z+2,r.z+2,r.z+r.d-3,r.z+r.d-3};
         for(int i=0;i<4;i++){ if(!clearOf(px[i],pz[i],6)) continue;
