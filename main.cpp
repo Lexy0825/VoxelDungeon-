@@ -5269,7 +5269,8 @@ struct Particle {
 static Particle gParticles[MAX_PARTICLES]; // pool fisso, max 800 attive
 static int gParticleCursor = 0;
 static float gFrameMsAvg = 16.0f; // budget particelle adattivo
-static bool gVfxInDungeon = false; // ambiente superficie vs dungeon            // prossimo slot da provare
+static bool gVfxInDungeon = false; // ambiente superficie vs dungeon
+static int gVfxDungeonKind = 0;    // tipo dungeon per palette particelle ambiente
 static Rng gVfxRng = { 1u };               // generatore deterministico VFX
 static float gAmbientTimer = 0.0f;         // accumulatore spawn ambientale
 static float gParticleScale = 1.0f;        // setting utente (menu pausa)
@@ -5422,6 +5423,17 @@ static void updateParticles(float dt, Vector3 playerPos, uint8_t playerBiome, bo
         if(gVfxRng.f()<dt*5.0f) spawnParticle(PART_SPARK,
             {playerPos.x+gVfxRng.range(-0.6f,0.6f),playerPos.y+gVfxRng.range(0.05f,0.28f),playerPos.z+gVfxRng.range(-0.6f,0.6f)},
             {0,0.05f,0},Color{186,150,255,255},0.008f,gVfxRng.range(0.8f,1.6f));
+        // Night 23: firma ambiente per tipo dungeon (spore/braci/motes/sabbia)
+        if(gVfxRng.f()<dt*9.0f){
+            Vector3 pp{playerPos.x+gVfxRng.range(-0.9f,0.9f),playerPos.y+gVfxRng.range(0.04f,0.42f),playerPos.z+gVfxRng.range(-0.9f,0.9f)};
+            switch(gVfxDungeonKind){
+                case 1: spawnParticle(PART_FIREFLY,pp,{0,0.02f,0},Color{170,240,150,255},0.009f,gVfxRng.range(1.6f,3.0f)); break;
+                case 2: spawnParticle(PART_EMBER,pp,{0,0.10f,0},Color{255,150,60,255},0.008f,gVfxRng.range(1.0f,2.0f)); break;
+                case 3: spawnParticle(PART_RUNE,pp,{0,0.03f,0},Color{190,140,255,255},0.010f,gVfxRng.range(1.4f,2.6f)); break;
+                case 4: spawnParticle(PART_DUST,pp,{0.05f,-0.01f,0},Color{240,205,130,255},0.007f,gVfxRng.range(1.2f,2.2f)); break;
+                default: spawnParticle(PART_SPARK,pp,{0,0.04f,0},Color{130,236,240,255},0.008f,gVfxRng.range(1.0f,2.0f)); break;
+            }
+        }
         return; }
     // Emettitori statici vicini al player (camino, cristalli, portale, lava, acqua)
     for (const StaticEmitter& em : staticEmitters) {
@@ -11526,7 +11538,7 @@ int main(int argc, char** argv) {
 
         // Aggiorno le particelle VFX (pool fisso, nessuna allocazione per frame)
         if (ENABLE_VFX) {
-            gVfxInDungeon = inDungeon;
+            gVfxInDungeon = inDungeon; gVfxDungeonKind = gGame.currentKind;
             int pcx = std::clamp((int)(player.position.x / CUBE_SIZE), 0, WORLD_X - 1);
             int pcz = std::clamp((int)(player.position.z / CUBE_SIZE), 0, WORLD_Z - 1);
             uint8_t pBiome = inDungeon ? BIOME_PORTAL : biomeMap[mapIdx(pcx, pcz)];
