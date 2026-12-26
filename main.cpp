@@ -5522,6 +5522,48 @@ static void drawParticles(Vector3 playerPos, Camera3D camera) {
                         (unsigned char)(p.color.g + (255 - p.color.g) * 0.35f),
                         (unsigned char)(p.color.b + (255 - p.color.b) * 0.35f), alpha };
         float x = sc.x - side * 0.5f, y = sc.y - side * 0.5f;
+        // Night 27: forma per tipo, non solo quadratini (dettaglio Minecraft Dungeons)
+        float t = (float)GetTime();
+        if (p.kind == PART_RAIN) { // striscia verticale inclinata dal vento
+            float lean = cosf(gEnv.windAngle) * side * 1.6f;
+            DrawLineEx(Vector2{ sc.x - lean, sc.y - side * 2.2f }, Vector2{ sc.x + lean, sc.y + side * 2.2f },
+                       std::max(1.0f, side * 0.28f), base);
+            continue;
+        }
+        if (p.kind == PART_RUNE || p.kind == PART_PORTAL) { // rombo runico rotante
+            float rot = t * 90.0f + p.seed * 7.0f;
+            DrawRectanglePro(Rectangle{ sc.x, sc.y, side * 1.15f, side * 1.15f },
+                             Vector2{ side * 0.575f, side * 0.575f }, rot, base);
+            float core = std::max(1.0f, side * 0.34f);
+            DrawRectangleRec(Rectangle{ sc.x - core * 0.5f, sc.y - core * 0.5f, core, core }, light);
+            continue;
+        }
+        if (p.kind == PART_LEAF) { // foglia ruotata che ondeggia
+            float rot = sinf(t * 2.4f + p.seed) * 55.0f;
+            DrawRectanglePro(Rectangle{ sc.x, sc.y, side * 1.5f, side * 0.72f },
+                             Vector2{ side * 0.75f, side * 0.36f }, rot, base);
+            continue;
+        }
+        if (p.kind == PART_SPARK || p.kind == PART_FIREFLY || p.kind == PART_EMBER) { // scintilla a croce con nucleo
+            float arm = side * 1.7f, th = std::max(1.0f, side * 0.30f);
+            DrawRectangleRec(Rectangle{ sc.x - arm * 0.5f, sc.y - th * 0.5f, arm, th }, base);
+            DrawRectangleRec(Rectangle{ sc.x - th * 0.5f, sc.y - arm * 0.5f, th, arm }, base);
+            DrawRectangleRec(Rectangle{ x, y, side, side }, light);
+            continue;
+        }
+        if (p.kind == PART_HEAL) { // croce cura
+            float arm = side * 1.9f, th = std::max(1.4f, side * 0.42f);
+            DrawRectangleRec(Rectangle{ sc.x - arm * 0.5f, sc.y - th * 0.5f, arm, th }, base);
+            DrawRectangleRec(Rectangle{ sc.x - th * 0.5f, sc.y - arm * 0.5f, th, arm }, base);
+            continue;
+        }
+        if (p.kind == PART_SMOKE || p.kind == PART_DUST) { // sbuffo morbido a due strati
+            float big = side * 1.8f;
+            Color soft = base; soft.a = (unsigned char)(alpha * 0.45f);
+            DrawRectangleRec(Rectangle{ sc.x - big * 0.5f, sc.y - big * 0.5f, big, big }, soft);
+            DrawRectangleRec(Rectangle{ x, y, side, side }, base);
+            continue;
+        }
         DrawRectangleRec(Rectangle{ x, y, side, side }, base);
         // Riflesso chiaro in alto a sinistra: da' l'idea di faccia illuminata del cubetto
         float ins = std::max(1.0f, side * 0.22f);
