@@ -7017,10 +7017,11 @@ static void drawDungeonMinimap(Vector3 playerPos){
     for(auto&r:gDunRooms) if(r.role==3||r.role==2)
         DrawCircleLines(ox+(int)((r.x+r.w/2)*scale),oy+22+(int)((r.z+r.d/2)*scale),7,
             r.role==3?GOLD:Color{190,120,255,255});
-    DrawCircle(ox+(int)(gDunExit.x*scale),oy+22+(int)(gDunExit.y*scale),5,Color{190,120,255,255});
+    DrawCircle(ox+(int)(gDunExit.x*scale),oy+22+(int)(gDunExit.y*scale),5+sinf((float)GetTime()*5)*1.6f,Color{190,120,255,255});
+    DrawCircleLines(ox+(int)(gDunExit.x*scale),oy+22+(int)(gDunExit.y*scale),9,Color{230,190,255,255});
     if(!gDunDoorOpen) DrawCircle(ox+(int)(gDunDoorX*scale),oy+22+(int)(gDunDoorZ*scale),4,Color{235,60,50,255});
     DrawCircle(ox+(int)(gDunAltar.x*scale),oy+22+(int)(gDunAltar.y*scale),4,Color{120,230,255,255});
-    for(auto&l:gDunLoot) if(!l.taken) DrawCircle(ox+(int)(l.x*scale),oy+22+(int)(l.z*scale),4,GOLD);
+    for(auto&l:gDunLoot) if(!l.taken){DrawCircle(ox+(int)(l.x*scale),oy+22+(int)(l.z*scale),4,GOLD);DrawCircleLines(ox+(int)(l.x*scale),oy+22+(int)(l.z*scale),6+sinf((float)GetTime()*4+l.x)*1.2f,Color{255,230,150,255});}
     int px=(int)(playerPos.x/CUBE_SIZE),pz=(int)(playerPos.z/CUBE_SIZE);
     DrawCircle(ox+(int)(px*scale),oy+22+(int)(pz*scale),6,Color{255,92,64,255});
     DrawCircleLines(ox+(int)(px*scale),oy+22+(int)(pz*scale),8,WHITE);
@@ -8945,6 +8946,8 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
         if(gGame.boss.active&&gGame.boss.alive)
             spawnParticle(PART_LOOT,{bp.x+gameRandf()*0.1f-0.05f,bp.y+0.35f*std::max(1.0f,gGame.boss.scale),bp.z+gameRandf()*0.1f-0.05f},
                           {0,0.16f,0},Color{255,214,110,255},0.010f,1.4f); }
+    if(inDungeon&&gGame.auraTimer<=0.001f)for(auto&e:gGame.enemies)if(e.alive&&e.elite)
+        spawnParticle(PART_LOOT,{e.pos.x,e.pos.y+0.16f,e.pos.z},{0,0.14f,0},Color{255,196,64,255},0.011f,1.1f); // raggio loot elite
     // Dungeon Tempo: ciclo 18s, fase 0 nemici rallentati, fase 1 player accelerato
     if(inDungeon&&gGame.currentKind==4){ gGame.tempoTimer-=dt;
         if(gGame.tempoTimer<=0){ gGame.tempoTimer=9.0f; gGame.tempoPhase=1-gGame.tempoPhase;
@@ -9552,9 +9555,12 @@ static void drawBoss(float time){
     if(!gGame.boss.active||!gGame.boss.alive)return; BossState&b=gGame.boss;
     const BossDef&bd=BOSS_DEFS[b.defIdx];
     float s=0.034f*b.scale; Vector3 p=b.pos; p.y+=sinf(time*1.6f)*0.014f;
-    if(b.telegraph>0){ float r=(b.pattern==0?0.46f:0.72f)*b.scale;
-        DrawCircle3D(Vector3{p.x,CUBE_SIZE*1.2f,p.z},r,Vector3{1,0,0},90,Color{255,60,50,255});
-        DrawCircle3D(Vector3{p.x,CUBE_SIZE*1.25f,p.z},r*(0.55f+0.35f*sinf(time*14)),Vector3{1,0,0},90,bd.glow); }
+    if(b.telegraph>0){ float r=(b.pattern==0?0.46f:(b.pattern==5?0.55f:0.72f))*b.scale;
+        float frac=1.0f-std::clamp(b.telegraph/0.85f,0.0f,1.0f); // si riempie verso l'impatto
+        for(int i=0;i<4;i++)DrawCircle3D(Vector3{p.x,CUBE_SIZE*(1.15f+i*0.08f),p.z},r*(0.35f+0.22f*i),Vector3{1,0,0},90,i%2?bd.glow:Color{255,60,50,255});
+        DrawCircle3D(Vector3{p.x,CUBE_SIZE*1.55f,p.z},r*frac,Vector3{1,0,0},90,WHITE);
+        for(int i=0;i<8;i++){float a=i*0.785398f+time*2.2f;
+            DrawCube(Vector3{p.x+cosf(a)*r,CUBE_SIZE*1.5f,p.z+sinf(a)*r},0.018f,0.05f+0.04f*frac,0.018f,bd.glow);} }
     Color main=bd.main, acc=bd.accent, glow=bd.glow;
     Color dark=Color{(unsigned char)(main.r*0.45f),(unsigned char)(main.g*0.45f),(unsigned char)(main.b*0.55f),255};
     float flap=sinf(time*(b.phase==2?4.2f:2.2f))*0.55f;
@@ -10256,6 +10262,9 @@ static void drawGameUI(bool inDungeon,bool nearVillage){
     else if(nearVillage)DrawText("Villaggio vivo - Y/V servizi",760,28,26,Color{255,232,190,255});
     const char* acts[5]={"X attacco","Y/RT abilita'","B/LT roll","LB/RB party","A interagisci"};
     for(int i=0;i<5;i++){int x=610+i*150;uiPanel(x,990,132,52);DrawText(acts[i],x+12,1005,20,WHITE);}
+    if(inDungeon){ int alive=0; for(auto&e:gGame.enemies)if(e.alive)alive++;
+        const char* obj=gGame.objectiveDone?"Obiettivo: raggiungi l'uscita viola":(gGame.boss.active&&gGame.boss.alive?"Obiettivo: sconfiggi il boss":"Obiettivo: esplora, loot e scheletri");
+        DrawText(TextFormat("%s  |  nemici %d",obj,alive),28,386,21,Color{220,235,255,255}); }
     if(gGame.slowTimer>0)DrawText("TEMPO RALLENTATO",28,356,22,Color{150,240,230,255});
     if(gGame.abilityCd>0)DrawText(TextFormat("Abilita' %.1fs",gGame.abilityCd),610,962,20,Color{190,220,255,255});
     if(gGame.boss.active&&gGame.boss.alive){ uiPanel(520,52,880,96); DrawText(gGame.boss.name,960-MeasureText(gGame.boss.name,34)/2,64,34,Color{255,220,190,255});
