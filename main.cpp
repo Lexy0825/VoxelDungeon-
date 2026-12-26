@@ -8368,6 +8368,7 @@ static const char* GEAR_PIECES[7] = {"Arma","Scudo","Elmo","Corazza","Spallacci"
 static const char* MATERIAL_NAMES[6] = {"Funghi","Carne","Foglie","Minerali","Cristalli","Essenze/Sabbia"};
 static const char* ORDER_NAMES[6] = {"funghi","carne","foglie","minerali","cristalli","essenze"};
 struct Enemy { Vector3 pos; float hp,maxHp,speed,dmg,cooldown,phase; int type; bool alive=true, elite=false;
+    float flash=0, kbx=0, kbz=0; // Night15: hit-flash + knockback
     std::vector<Vector2> path; size_t pathIdx=0; float pathTimer=0, shotCd=1.0f; };
 struct Projectile { Vector3 pos, vel; float dmg=5, life=2.0f; Color color=WHITE; bool alive=true; };
 // 25 boss unici: 5 categorie dungeon x 5 Piani Maestri.
@@ -8420,7 +8421,7 @@ struct GameState {
     int runGold=0; int runMaterials[6]={}; std::vector<std::pair<int,int>> runGear;
     bool owned[30][7]={}; int equippedSet=0; int weaponUpgrade=0; int enchant=0; int potions=2;
     int orders[4]={4,0,3,5}; int menu=0; int menuSel=0; // 1 inventario 2 villaggio
-    float attackTimer=0, abilityCd=0, rollTimer=0, invuln=0, messageTimer=0, time=0, slowTimer=0;
+    float attackTimer=0, abilityCd=0, rollTimer=0, rollCd=0, hurtFlash=0, invuln=0, messageTimer=0, time=0, slowTimer=0;
     float tempoTimer=9.0f; int tempoPhase=0; float eventTimer=38.0f; float menuRepeat=0; float auraTimer=0; int combo=0; float comboTimer=0; int missionsClaimed=0; // dungeon Tempo + aura gear
     char message[160]=""; std::vector<Enemy> enemies; std::vector<Projectile> projectiles; BossState boss;
     bool objectiveDone=false, playerDead=false, completedRun=false; int kills=0;
@@ -8861,7 +8862,7 @@ static void damagePlayer(float dmg){
     if(gGame.invuln>0||gGame.rollTimer>0) return;
     playSfx(SFX_HURT);
     float mitigated=std::max(1.0f,dmg-heroDef(gGame.active)*0.22f);
-    gGame.heroes[gGame.active].hp-=mitigated; gGame.invuln=0.45f; gShake=std::max(gShake,0.55f);
+    gGame.heroes[gGame.active].hp-=mitigated; gGame.invuln=0.45f; gGame.hurtFlash=0.35f; gShake=std::max(gShake,0.55f);
     if(gGame.heroes[gGame.active].hp<=0){ gGame.heroes[gGame.active].hp=0; gGame.playerDead=true; }
 }
 static void playerAttack(Vector3 playerPos,float yaw,bool ability){
@@ -8876,12 +8877,15 @@ static void playerAttack(Vector3 playerPos,float yaw,bool ability){
         if(d<best&&d>0.001f){best=d;fwd={dx/d,0,dz/d};} } } // aim assist controller
     float dmg=heroAtk(gGame.active)*(ability?1.9f:1.0f)*(1.0f+std::min(30,gGame.combo)*0.01f);
     float d,df,s,crit,mag; gearTotals(d,df,s,crit,mag);
-    if(gameRandf()*100.0f<crit) dmg*=1.7f;
+    bool isCrit=gameRandf()*100.0f<crit; if(isCrit) dmg*=1.7f;
+    bool finisher=!ability&&(gGame.combo%3==2); if(finisher)dmg*=1.35f; // ogni 3o colpo combo
+    if(finisher)ringParticles(playerPos,Color{255,196,64,255},22,0.09f,0.011f);
     for(auto&e:gGame.enemies){ if(!e.alive)continue; Vector3 to={e.pos.x-playerPos.x,0,e.pos.z-playerPos.z}; float dist=sqrtf(to.x*to.x+to.z*to.z);
-        if(dist<range&&(ability||(to.x*fwd.x+to.z*fwd.z)>-0.02f)){ e.hp-=dmg;
+        if(dist<range&&(ability||(to.x*fwd.x+to.z*fwd.z)>-0.02f)){ e.hp-=dmg; e.flash=0.14f;
+            if(dist>0.001f){float kb=(ability?0.55f:(finisher?0.42f:0.24f))*(e.elite?0.35f:1.0f); e.kbx+=to.x/dist*kb; e.kbz+=to.z/dist*kb;}
             burstParticles(e.pos,Color{238,232,214,255},ability?26:14,0.55f,0.012f,0.55f);
             burstParticles(e.pos,Color{255,196,64,255},ability?12:6,0.4f,0.010f,0.45f,PART_SPARK);
-            spawnDamageNumber(e.pos,dmg,dmg>heroAtk(gGame.active)*1.4f); playSfx(SFX_HIT); gGame.combo++; gGame.comboTimer=2.6f;
+            spawnDamageNumber(e.pos,dmg,isCrit||finisher); playSfx(SFX_HIT); gGame.combo++; gGame.comboTimer=2.6f;
             gHitStop=std::max(gHitStop,ability?0.055f:0.03f); gShake=std::max(gShake,ability?0.5f:0.25f);
             if(e.hp<=0){e.alive=false;gGame.kills++; playSfx(SFX_LOOT,0.9f);
             burstParticles(e.pos,Color{220,214,196,255},42,0.8f,0.014f,0.9f);
@@ -8905,7 +8909,8 @@ static void playerAttack(Vector3 playerPos,float yaw,bool ability){
 }
 static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool nearVillage,bool autotest){
     gGame.time+=dt; gParticleScale=gGame.particleScale; gGame.attackTimer=std::max(0.0f,gGame.attackTimer-dt); gGame.comboTimer-=dt; if(gGame.comboTimer<=0)gGame.combo=0; gGame.abilityCd=std::max(0.0f,gGame.abilityCd-dt);
-    gGame.rollTimer=std::max(0.0f,gGame.rollTimer-dt); gGame.invuln=std::max(0.0f,gGame.invuln-dt); gGame.messageTimer=std::max(0.0f,gGame.messageTimer-dt); gGame.slowTimer=std::max(0.0f,gGame.slowTimer-dt); gGame.villageClock+=dt;
+    gGame.rollTimer=std::max(0.0f,gGame.rollTimer-dt); gGame.rollCd=std::max(0.0f,gGame.rollCd-dt); gGame.hurtFlash=std::max(0.0f,gGame.hurtFlash-dt);
+    if(gGame.rollTimer>0)spawnParticle(PART_TRAIL,{playerPos.x,playerPos.y+0.04f,playerPos.z},{0,0.05f,0},HERO_DEFS[gGame.active].accent,0.012f,0.45f); gGame.invuln=std::max(0.0f,gGame.invuln-dt); gGame.messageTimer=std::max(0.0f,gGame.messageTimer-dt); gGame.slowTimer=std::max(0.0f,gGame.slowTimer-dt); gGame.villageClock+=dt;
     // Aura gear: set completo/incanto = particelle orbitanti colore set
     gGame.auraTimer-=dt;
     if(gGame.auraTimer<=0){ gGame.auraTimer=0.09f; int n=ownedPieces(gGame.equippedSet);
@@ -9029,7 +9034,7 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
         else gameMessage("Switch solo nei Piani Maestri"); }
     if(IsKeyPressed(KEY_J)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_LEFT)) playerAttack(playerPos,yaw,false);
     if((IsKeyPressed(KEY_L)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_UP)||gameButton(GAMEPAD_BUTTON_RIGHT_TRIGGER_2))&&gGame.abilityCd<=0) playerAttack(playerPos,yaw,true);
-    if(IsKeyPressed(KEY_K)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT)||gameButton(GAMEPAD_BUTTON_LEFT_TRIGGER_2)) gGame.rollTimer=0.32f;
+    if((IsKeyPressed(KEY_K)||gameButton(GAMEPAD_BUTTON_RIGHT_FACE_RIGHT)||gameButton(GAMEPAD_BUTTON_LEFT_TRIGGER_2))&&gGame.rollCd<=0){gGame.rollTimer=0.32f;gGame.rollCd=0.75f;playSfx(SFX_SWING,1.35f);}
     if((IsKeyPressed(KEY_H)||gameButton(GAMEPAD_BUTTON_LEFT_FACE_RIGHT))&&gGame.potions>0){gGame.potions--;gGame.heroes[gGame.active].hp=std::min(HERO_DEFS[gGame.active].hp+(gGame.heroes[gGame.active].level-1)*12,gGame.heroes[gGame.active].hp+45);gameMessage("Pozione usata"); playSfx(SFX_POTION); burstParticles(playerPos,Color{120,255,150,255},36,0.3f,0.011f,1.0f,PART_HEAL);}
     if(!inDungeon) return;
     // Eventi dungeon periodici: santuario/imboscata/mercante/trappole/segreto/elite
@@ -9071,7 +9076,8 @@ static void updateGame(float dt,Vector3 playerPos,float yaw,bool inDungeon,bool 
                 playSfx(SFX_BOSS,1.1f); gameMessage("Evento: scheletro elite in arrivo!"); } }
     }
     int pathBudget=3; // max 3 ripianificazioni A* per frame
-    for(auto&e:gGame.enemies){ if(!e.alive)continue; e.cooldown-=dt; e.shotCd-=dt; e.pathTimer-=dt;
+    for(auto&e:gGame.enemies){ if(!e.alive)continue; e.cooldown-=dt; e.shotCd-=dt; e.pathTimer-=dt; e.flash=std::max(0.0f,e.flash-dt);
+        if(fabsf(e.kbx)+fabsf(e.kbz)>0.001f){moveActorWalkable(e.pos,e.kbx*dt,e.kbz*dt); float dec=expf(-7.0f*dt); e.kbx*=dec; e.kbz*=dec;}
         float dx=playerPos.x-e.pos.x,dz=playerPos.z-e.pos.z,dist=hypotf(dx,dz);
         bool ranged=(e.type==1||e.type==2);
         float stopDist=enemyRadius(e)+PLAYER_RADIUS+(ranged?0.30f:0.012f);
@@ -9427,6 +9433,7 @@ static void drawEnemy(const Enemy&e,float time){
         case 4: bone={238,226,196,255}; dark={120,92,54,255}; accent={214,170,84,255}; glow={110,230,220,255}; break; // Tempo sabbia/orologio
         default:bone={232,240,244,255}; dark={54,78,96,255}; accent={92,205,235,255}; glow={140,240,255,255}; break; // sotterraneo cristallo
     }
+    if(e.flash>0){bone={255,250,235,255};dark={255,210,160,255};accent=WHITE;} // hit-flash leggibile
     float swing=sinf(time*5+e.phase)*0.7f;
     // Gambe ossute animate
     voxBox(b,-1.0f*s,1.35f*s, swing*s,1.15f*s,2.7f*s,1.15f*s,bone);
@@ -10259,6 +10266,10 @@ static void drawGameUI(bool inDungeon,bool nearVillage){
     if(gGame.messageTimer>0){int tw=MeasureText(gGame.message,26);uiPanel(960-tw/2-18,850,tw+36,48);DrawText(gGame.message,960-tw/2,861,26,Color{255,238,200,255});}
     if(gGame.combo>=3){ const char* ct=TextFormat("COMBO x%d",gGame.combo);
         DrawText(ct,1860-MeasureText(ct,34),120,34,gGame.combo>=15?Color{255,196,64,255}:WHITE); }
+    if(gGame.hurtFlash>0){ unsigned char ha=(unsigned char)(150.0f*gGame.hurtFlash/0.35f);
+        DrawRectangle(0,0,1920,18,Color{220,40,50,ha}); DrawRectangle(0,1062,1920,18,Color{220,40,50,ha});
+        DrawRectangle(0,0,18,1080,Color{220,40,50,ha}); DrawRectangle(1902,0,18,1080,Color{220,40,50,ha}); }
+    if(gGame.rollCd>0)DrawText(TextFormat("Roll %.1fs",gGame.rollCd),760,962,20,Color{255,220,170,255});
     if(hs.hp/maxHp<0.30f){ unsigned char va=(unsigned char)(90+60*sinf(gGame.time*6));
         DrawRectangle(0,0,1920,26,Color{180,30,40,va}); DrawRectangle(0,1054,1920,26,Color{180,30,40,va});
         DrawRectangle(0,0,26,1080,Color{180,30,40,va}); DrawRectangle(1894,0,26,1080,Color{180,30,40,va}); }
