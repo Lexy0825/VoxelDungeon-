@@ -8929,8 +8929,19 @@ static void damagePlayer(float dmg){
 static void playerAttack(Vector3 playerPos,float yaw,bool ability){
     playSfx(SFX_SWING,ability?0.82f:1.0f);
     gGame.attackTimer=0.32f;
-    { Vector3 f={sinf(yaw),0,-cosf(yaw)}; Vector3 c={playerPos.x+f.x*0.14f,playerPos.y+0.09f,playerPos.z+f.z*0.14f};
-      burstParticles(c,ability?Color{150,220,255,255}:Color{255,240,200,255},ability?34:12,0.45f,0.010f,0.4f,PART_TRAIL);
+    { // Night 28: arco di scia arma che spazza davanti all'eroe (colore eroe/abilita')
+      Color arcCol=ability?Color{150,220,255,255}:HERO_DEFS[gGame.active].accent;
+      int steps=ability?30:18; float sweep=ability?2.6f:2.0f, rad=ability?0.20f:0.15f;
+      for(int i=0;i<steps;i++){ float fr=steps>1?(float)i/(steps-1):0.5f;
+          float a=yaw-sweep*0.5f+sweep*fr;
+          Vector3 d={sinf(a),0,-cosf(a)};
+          float rr=rad*(0.82f+0.30f*sinf(fr*3.1415926f)); // arco piu' largo al centro
+          spawnParticle(PART_TRAIL,
+              {playerPos.x+d.x*rr,playerPos.y+0.05f+0.06f*sinf(fr*3.1415926f),playerPos.z+d.z*rr},
+              {d.x*0.30f,0.10f,d.z*0.30f},arcCol,ability?0.013f:0.011f,0.38f);
+          if(i%3==0) spawnParticle(PART_SPARK,
+              {playerPos.x+d.x*rr,playerPos.y+0.09f,playerPos.z+d.z*rr},
+              {d.x*0.45f,0.16f,d.z*0.45f},Color{255,244,214,255},0.008f,0.30f); }
       if(ability) ringParticles(playerPos,Color{150,220,255,255},28,0.10f,0.012f); } if(ability)gGame.abilityCd=gGame.active==2?2.8f:(gGame.active==3?1.8f:2.2f);
     Vector3 fwd={sinf(yaw),0,-cosf(yaw)}; float range=ability?0.34f:0.20f;
     { float best=0.42f; for(auto&e:gGame.enemies){ if(!e.alive)continue;
