@@ -7078,25 +7078,30 @@ static long gDunCloudVertices = 0;
 // Bounding box mesh dungeon: culling del pass lente (solo vicino al player)
 struct DunMeshBounds { float minX,minY,minZ,maxX,maxY,maxZ; };
 static std::vector<DunMeshBounds> gDunMeshBounds;
+static std::vector<DunMeshBounds> gDunCloudBounds;
+// Night 32: greedy meshing per tile spaziali 32x32. I dungeon grandi
+// (camere 1.7x, corridoi larghi) erano ~700k vertici in mesh-scan con
+// bounds enormi: culling inutile. Ora facce complanari stesso materiale
+// si fondono in rettangoli (il dettaglio shader e' in coordinate mondo,
+// quindi pavimenti/pareti restano dettagliati) e ogni tile ha bounds
+// stretti, cosi' il culling per distanza taglia davvero.
 static std::vector<Mesh> buildDungeonMeshes(){
     for (Mesh& m : gDunCloudMeshes) UnloadMesh(m);
-    gDunCloudMeshes.clear(); gDunCloudVertices = 0; gDunMeshBounds.clear();
+    gDunCloudMeshes.clear(); gDunCloudVertices = 0;
+    gDunMeshBounds.clear(); gDunCloudBounds.clear();
     std::vector<Mesh> out;
-    // Due stream: opaco e nuvole trasparenti (disegnate per ultime).
     struct Stream { std::vector<float> v,n,tc; std::vector<unsigned char> c;
                     std::vector<unsigned short> idx; };
     Stream opaque, cloud;
-    auto flush=[&](Stream& st, std::vector<Mesh>& dst, bool trackBounds=false){
+    auto flush=[&](Stream& st, std::vector<Mesh>& dst, std::vector<DunMeshBounds>& bounds){
         if(st.v.empty())return;
-        if(trackBounds){
-            DunMeshBounds b{1e9f,1e9f,1e9f,-1e9f,-1e9f,-1e9f};
-            for(size_t i=0;i+2<st.v.size();i+=3){
-                b.minX=std::min(b.minX,st.v[i]); b.maxX=std::max(b.maxX,st.v[i]);
-                b.minY=std::min(b.minY,st.v[i+1]); b.maxY=std::max(b.maxY,st.v[i+1]);
-                b.minZ=std::min(b.minZ,st.v[i+2]); b.maxZ=std::max(b.maxZ,st.v[i+2]);
-            }
-            gDunMeshBounds.push_back(b);
+        DunMeshBounds b{1e9f,1e9f,1e9f,-1e9f,-1e9f,-1e9f};
+        for(size_t i=0;i+2<st.v.size();i+=3){
+            b.minX=std::min(b.minX,st.v[i]); b.maxX=std::max(b.maxX,st.v[i]);
+            b.minY=std::min(b.minY,st.v[i+1]); b.maxY=std::max(b.maxY,st.v[i+1]);
+            b.minZ=std::min(b.minZ,st.v[i+2]); b.maxZ=std::max(b.maxZ,st.v[i+2]);
         }
+        bounds.push_back(b);
         Mesh m={0};m.vertexCount=(int)(st.v.size()/3);m.triangleCount=(int)(st.idx.size()/3);
         m.vertices=(float*)MemAlloc(st.v.size()*sizeof(float));memcpy(m.vertices,st.v.data(),st.v.size()*sizeof(float));
         m.normals=(float*)MemAlloc(st.n.size()*sizeof(float));memcpy(m.normals,st.n.data(),st.n.size()*sizeof(float));
@@ -7106,45 +7111,112 @@ static std::vector<Mesh> buildDungeonMeshes(){
         UploadMesh(&m,false);dst.push_back(m);
         st.v.clear();st.n.clear();st.tc.clear();st.c.clear();st.idx.clear();
     };
-    for(int z=0;z<DUN_Z;z++)for(int x=0;x<DUN_X;x++)for(int y=0;y<DUN_Y;y++){
-        uint8_t id=dunGet(x,y,z); if(id==AIR)continue;
+    auto emitQuad=[&](uint8_t id, const FaceDef& F, float anim, float phase,
+                      const float verts[4][3]){
         bool isCloud=(id==CLOUD_SOFT||id==CLOUD);
         Stream& st=isCloud?cloud:opaque;
-        // Codice animazione shader: 1 stendardo, 2 cascata, 3 nuvola, 4 foglie.
-        float anim=0.0f, phase=0.0f;
-        if(id==BANNER_PURPLE||id==BANNER_GOLD){anim=1.0f;
-            phase=std::clamp((12.0f-(float)y)/8.0f,0.0f,1.0f);}
-        else if(id==WATERFALL){anim=2.0f;phase=hash3D(x,0,z,12345u);}
-        else if(isCloud){anim=3.0f;phase=0.0f;} // deriva unica: lastre intere, niente strappi
-        else if(id==LEAVES_VOID||id==LEAVES_VOID_PINK){anim=4.0f;phase=hash3D(x,y,z,2468u);}
-        for(int f=0;f<6;f++){ const FaceDef&F=FACES[f];
-            uint8_t nid=dunGet(x+F.dx,y+F.dy,z+F.dz);
-            if(nid!=AIR&&nid!=WATER&&nid!=WATER_DEEP&&nid!=CLOUD_SOFT&&nid!=WATERFALL)continue;
-            if(isCloud&&nid==CLOUD_SOFT)continue;
-            if((int)(st.v.size()/3)>=60000) flush(st,isCloud?gDunCloudMeshes:out,!isCloud);
-            unsigned short base=(unsigned short)(st.v.size()/3);
-            const int order[6]={0,1,2,0,2,3}; for(int k=0;k<6;k++)st.idx.push_back(base+order[k]);
-            Color col=artisticPalette(id); float ambient=gDunKind==1?0.84f:(gDunKind==2?0.74f:(gDunKind==3?0.50f:0.58f)); float shade=isEmissiveBlock(id)?1.0f:F.shade*ambient;
-            unsigned char a=255;
-            if(id==PORTAL_CORE)a=198; else if(id==LANTERN||id==EMBER||id==LAVA)a=208;
-            else if(isEmissiveBlock(id))a=200; else if(id==WATER_DEEP||id==WATERFALL)a=140;
-            else if(id==BANNER_PURPLE||id==BANNER_GOLD)a=238;
-            else if(id==LEAVES_VOID||id==LEAVES_VOID_PINK)a=230;
-            else if(isCloud)a=228; else if(id==SNOW)a=252;
-            else if(id==WOOD||id==WOOD_DARK||id==BARK||id==LEAVES||id==LEAVES_DARK||id==LEAVES_LIGHT)a=250;
-            else if(id==STONE_BRICK||id==STONE_LIGHT||id==STONE_WORN||id==MORTAR||id==ROCK||id==ROCK_DARK||id==MOSS)a=246;
-            else if(id==CLOTH_BLUE)a=238;
-            else if(id==IRON||id==BRASS)a=234;
-            for(int k=0;k<4;k++){const float*pp=F.v[k];
-                st.v.push_back((x+pp[0])*CUBE_SIZE);st.v.push_back((y+pp[1])*CUBE_SIZE);st.v.push_back((z+pp[2])*CUBE_SIZE);
-                st.n.push_back(F.normal[0]);st.n.push_back(F.normal[1]);st.n.push_back(F.normal[2]);
-                st.tc.push_back(anim);st.tc.push_back(phase);
-                st.c.push_back((unsigned char)std::clamp(col.r*shade,0.0f,255.0f));
-                st.c.push_back((unsigned char)std::clamp(col.g*shade,0.0f,255.0f));
-                st.c.push_back((unsigned char)std::clamp(col.b*shade,0.0f,255.0f));st.c.push_back(a);}
+        if((int)(st.v.size()/3)>=60000)
+            flush(st,isCloud?gDunCloudMeshes:out,isCloud?gDunCloudBounds:gDunMeshBounds);
+        unsigned short base=(unsigned short)(st.v.size()/3);
+        const int order[6]={0,1,2,0,2,3};
+        for(int k=0;k<6;k++)st.idx.push_back(base+order[k]);
+        Color col=artisticPalette(id);
+        float ambient=gDunKind==1?0.84f:(gDunKind==2?0.74f:(gDunKind==3?0.50f:0.58f));
+        float shade=isEmissiveBlock(id)?1.0f:F.shade*ambient;
+        unsigned char a=255;
+        if(id==PORTAL_CORE)a=198; else if(id==LANTERN||id==EMBER||id==LAVA)a=208;
+        else if(isEmissiveBlock(id))a=200; else if(id==WATER_DEEP||id==WATERFALL)a=140;
+        else if(id==BANNER_PURPLE||id==BANNER_GOLD)a=238;
+        else if(id==LEAVES_VOID||id==LEAVES_VOID_PINK)a=230;
+        else if(isCloud)a=228; else if(id==SNOW)a=252;
+        else if(id==WOOD||id==WOOD_DARK||id==BARK||id==LEAVES||id==LEAVES_DARK||id==LEAVES_LIGHT)a=250;
+        else if(id==STONE_BRICK||id==STONE_LIGHT||id==STONE_WORN||id==MORTAR||id==ROCK||id==ROCK_DARK||id==MOSS)a=246;
+        else if(id==CLOTH_BLUE)a=238;
+        else if(id==IRON||id==BRASS)a=234;
+        for(int k=0;k<4;k++){
+            st.v.push_back(verts[k][0]*CUBE_SIZE);
+            st.v.push_back(verts[k][1]*CUBE_SIZE);
+            st.v.push_back(verts[k][2]*CUBE_SIZE);
+            st.n.push_back(F.normal[0]);st.n.push_back(F.normal[1]);st.n.push_back(F.normal[2]);
+            st.tc.push_back(anim);st.tc.push_back(phase);
+            st.c.push_back((unsigned char)std::clamp(col.r*shade,0.0f,255.0f));
+            st.c.push_back((unsigned char)std::clamp(col.g*shade,0.0f,255.0f));
+            st.c.push_back((unsigned char)std::clamp(col.b*shade,0.0f,255.0f));st.c.push_back(a);
         }
+    };
+    const int TILE=32;
+    const int dims[3]={DUN_X,DUN_Y,DUN_Z};
+    for(int tileZ=0;tileZ<DUN_Z;tileZ+=TILE)for(int tileX=0;tileX<DUN_X;tileX+=TILE){
+        const int tileLo[3]={tileX,0,tileZ};
+        const int tileHi[3]={std::min(DUN_X,tileX+TILE),DUN_Y,std::min(DUN_Z,tileZ+TILE)};
+        for(int f=0;f<6;f++){
+            const FaceDef& F=FACES[f];
+            const int axis=f/2;                       // asse normale
+            const int u=(axis+1)%3, v=(axis+2)%3;     // assi tangenti
+            const int u0=tileLo[u], u1=tileHi[u], v0=tileLo[v], v1=tileHi[v];
+            const int UW=u1-u0, VH=v1-v0;
+            std::vector<int> mask((size_t)UW*VH,0);
+            std::vector<uint8_t> used((size_t)UW*VH,0);
+            for(int s=0;s<dims[axis];s++){
+                std::fill(mask.begin(),mask.end(),0);
+                for(int vv=0;vv<VH;vv++)for(int uu=0;uu<UW;uu++){
+                    int cell[3]; cell[axis]=s; cell[u]=u0+uu; cell[v]=v0+vv;
+                    uint8_t id=dunGet(cell[0],cell[1],cell[2]);
+                    if(id==AIR)continue;
+                    uint8_t nid=dunGet(cell[0]+F.dx,cell[1]+F.dy,cell[2]+F.dz);
+                    if(nid!=AIR&&nid!=WATER&&nid!=WATER_DEEP&&nid!=CLOUD_SOFT&&nid!=WATERFALL)continue;
+                    bool isCloud=(id==CLOUD_SOFT||id==CLOUD);
+                    if(isCloud&&nid==CLOUD_SOFT)continue;
+                    float anim=0.0f, phase=0.0f;
+                    if(id==BANNER_PURPLE||id==BANNER_GOLD){anim=1.0f;
+                        phase=std::clamp((12.0f-(float)cell[1])/8.0f,0.0f,1.0f);}
+                    else if(id==WATERFALL){anim=2.0f;phase=hash3D(cell[0],0,cell[2],12345u);}
+                    else if(isCloud){anim=3.0f;phase=0.0f;}
+                    else if(id==LEAVES_VOID||id==LEAVES_VOID_PINK){anim=4.0f;
+                        phase=hash3D(cell[0],cell[1],cell[2],2468u);}
+                    if(anim!=0.0f&&!isCloud){
+                        // Fase per-cella: faccia singola, niente fusione
+                        float verts[4][3];
+                        for(int k=0;k<4;k++)for(int a2=0;a2<3;a2++)
+                            verts[k][a2]=(float)cell[a2]+F.v[k][a2];
+                        emitQuad(id,F,anim,phase,verts);
+                        continue;
+                    }
+                    mask[(size_t)vv*UW+uu]=(int)id+1;
+                }
+                std::fill(used.begin(),used.end(),0);
+                for(int vv=0;vv<VH;vv++)for(int uu=0;uu<UW;uu++){
+                    size_t mi=(size_t)vv*UW+uu;
+                    int key=mask[mi];
+                    if(!key||used[mi])continue;
+                    int w=1;
+                    while(uu+w<UW&&mask[mi+w]==key&&!used[mi+w])w++;
+                    int h=1; bool grow=true;
+                    while(vv+h<VH&&grow){
+                        for(int k=0;k<w;k++){
+                            size_t mj=(size_t)(vv+h)*UW+uu+k;
+                            if(mask[mj]!=key||used[mj]){grow=false;break;}
+                        }
+                        if(grow)h++;
+                    }
+                    for(int dv=0;dv<h;dv++)for(int du=0;du<w;du++)
+                        used[(size_t)(vv+dv)*UW+uu+du]=1;
+                    int cell[3]; cell[axis]=s; cell[u]=u0+uu; cell[v]=v0+vv;
+                    float verts[4][3];
+                    for(int k=0;k<4;k++)for(int a2=0;a2<3;a2++){
+                        if(a2==axis) verts[k][a2]=(float)cell[a2]+F.v[k][a2];
+                        else if(a2==u) verts[k][a2]=(float)(u0+uu)+(F.v[k][a2]>0.5f?(float)w:0.0f);
+                        else verts[k][a2]=(float)(v0+vv)+(F.v[k][a2]>0.5f?(float)h:0.0f);
+                    }
+                    uint8_t id=(uint8_t)(key-1);
+                    bool isCloud=(id==CLOUD_SOFT||id==CLOUD);
+                    emitQuad(id,F,isCloud?3.0f:0.0f,0.0f,verts);
+                }
+            }
+        }
+        flush(opaque,out,gDunMeshBounds);
+        flush(cloud,gDunCloudMeshes,gDunCloudBounds);
     }
-    flush(opaque,out,true); flush(cloud,gDunCloudMeshes);
     gDunVertices=0; for(auto&m:out)gDunVertices+=m.vertexCount;
     for(auto&m:gDunCloudMeshes)gDunCloudVertices+=m.vertexCount;
     printf("DUNGEON_MESH meshes=%d vertices=%ld cloudMeshes=%d cloudVertices=%ld\n",
@@ -11890,9 +11962,9 @@ int main(int argc, char** argv) {
                 // Disegno solo i chunk entro la distanza utile e nel cono di
                 // vista: prima erano tutti (10.400 draw call a chunk 16).
                 if (inDungeon) {
-                    if (!lensOnly) {
-                        drawnChunksLastFrame = (int)dungeonMeshes.size() + (int)gDunCloudMeshes.size();
-                        drawnVerticesLastFrame = gDunVertices + gDunCloudVertices;
+                    if (!lensOnly) { // Night32: conteggio reale post-culling
+                        drawnChunksLastFrame = 0;
+                        drawnVerticesLastFrame = 0;
                     }
                     for (size_t mi = 0; mi < dungeonMeshes.size(); mi++) {
                         if (!lensOnly && mi < gDunMeshBounds.size()) { // culling dungeon: solo mesh vicine
@@ -11910,13 +11982,28 @@ int main(int argc, char** argv) {
                             if (ndx * ndx + ndz * ndz > 0.80f * 0.80f) continue;
                         }
                         DrawMesh(dungeonMeshes[mi], material, MatrixIdentity());
+                        if (!lensOnly) {
+                            drawnChunksLastFrame++;
+                            drawnVerticesLastFrame += dungeonMeshes[mi].vertexCount;
+                        }
                     }
                     if (!lensOnly && !gDunCloudMeshes.empty()) {
                         int pass2 = 2;
                         if (fogLensPassLoc >= 0) SetShaderValue(fogShader, fogLensPassLoc, &pass2, SHADER_UNIFORM_INT);
                         BeginBlendMode(BLEND_ALPHA);
                         rlDisableDepthMask();
-                        for (const Mesh& m : gDunCloudMeshes) DrawMesh(m, material, MatrixIdentity());
+                        for (size_t mi = 0; mi < gDunCloudMeshes.size(); mi++) {
+                            if (mi < gDunCloudBounds.size()) {
+                                const DunMeshBounds& b = gDunCloudBounds[mi];
+                                float qx = std::clamp(player.position.x, b.minX, b.maxX);
+                                float qz = std::clamp(player.position.z, b.minZ, b.maxZ);
+                                float ndx = qx - player.position.x, ndz = qz - player.position.z;
+                                if (ndx * ndx + ndz * ndz > 3.6f * 3.6f) continue;
+                            }
+                            DrawMesh(gDunCloudMeshes[mi], material, MatrixIdentity());
+                            drawnChunksLastFrame++;
+                            drawnVerticesLastFrame += gDunCloudMeshes[mi].vertexCount;
+                        }
                         rlEnableDepthMask();
                         EndBlendMode();
                         int pass0 = 0;
